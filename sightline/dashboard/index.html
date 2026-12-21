@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>SightLine Console</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#0f1b2d;--panel:#16263d;--ink:#e6edf7;--mute:#8fa3bf;--ok:#2fbf71;--warn:#e0a526;--bad:#e5484d;--cy:#27c1d9}
+*{box-sizing:border-box}body{margin:0;font:14px system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+header{display:flex;gap:12px;align-items:center;padding:10px 16px;background:#0a1322;flex-wrap:wrap}
+h1{font-size:16px;margin:0 12px 0 0}nav button{background:none;border:0;color:var(--mute);padding:8px 10px;cursor:pointer;border-bottom:2px solid transparent}
+nav button.on{color:var(--ink);border-color:var(--cy)}main{padding:16px;max-width:1200px;margin:auto}
+.panel{background:var(--panel);border-radius:8px;padding:14px;margin-bottom:14px}.notice{border-left:4px solid var(--warn);line-height:1.55}.row{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+input,button.act{background:#0b1626;border:1px solid #2a4064;color:var(--ink);padding:6px 9px;border-radius:5px}button.act{cursor:pointer;background:#1c3a63}
+.pill{padding:2px 9px;border-radius:10px;font-weight:600;font-size:12px}.L0{background:#1d6f46}.L1{background:#2a7a8c}.L2{background:#2a6aa3}.L3{background:#a47012}.L4{background:#a1282c}
+.ram{background:#0e3b2a;color:#59e0a1;border:1px solid #1f7a55}canvas{background:#0a1322;border-radius:6px;width:100%;max-width:760px}
+pre{background:#0a1322;padding:10px;border-radius:6px;overflow:auto;max-height:340px;font-size:12px}.hide{display:none}
+.strip{display:flex;height:18px;margin:3px 0;background:#0a1322;border-radius:3px;overflow:hidden}.strip i{flex:1}
+.bar{height:14px;background:var(--cy);border-radius:2px;margin:2px 0}small{color:var(--mute)}
+.camwrap{position:relative;width:min(100%,640px);aspect-ratio:4/3;background:#0a1322;border-radius:6px;overflow:hidden}
+#webcamPreview,#webcamOverlay{position:absolute;inset:0;width:100%;height:100%}
+#webcamPreview{object-fit:fill;transform:scaleX(-1)}
+#webcamOverlay{max-width:none;background:transparent;pointer-events:none}
+</style></head><body>
+<header><h1>SIGHTLINE</h1>
+<nav id="nav"></nav>
+<span class="pill ram" title="Raw frames never touch disk (PRD FR-18)">RAM-ONLY</span><span id="tier" class="pill L0">L0</span>
+<small id="hud">not connected</small></header>
+<main>
+<div class="panel row"><label for="tok">Bearer token</label><input id="tok" type="password" autocomplete="off" placeholder="Paste development token" size="38"><label for="sid">Stream ID</label><input id="sid" value="demo_cam" size="12">
+<button class="act" id="conn">Create / connect demo</button><small>Token rides the WebSocket subprotocol, never the URL.</small></div>
+<div class="panel notice" role="status"><strong>Real gaze inference is unavailable.</strong> Stream and batch results are synthetic; laptop camera mode only detects faces. Approved model adapters, cleared weights, and real-data validation are not configured.</div>
+
+<section id="s1">
+<div class="panel">
+<h3>Live laptop webcam <small>(local face detection demo; not gaze tracking)</small></h3>
+<p><small>The local Python server captures the webcam and keeps frames in RAM; it provides a live preview without recording frames. Face boxes only: no identity or gaze estimate.</small></p>
+<div class="row"><button class="act" id="webcamStart">Start webcam</button><button class="act" id="webcamStop" disabled>Stop webcam</button><small id="webcamStatus">Camera is off.</small></div>
+<div class="camwrap" id="webcamWrap"><img id="webcamPreview" width="640" height="480" alt="Local webcam preview"><canvas id="webcamOverlay" width="640" height="480"></canvas></div>
+</div>
+<div class="panel"><h3>Synthetic command view <small>(not derived from the laptop camera)</small></h3><canvas id="cv" width="760" height="460"></canvas></div>
+</section>
+
+<section id="s2" class="hide"><div class="panel"><h3>2 · ROI &amp; calibration wizard</h3>
+<p><small>Development simulator only. Stream start is hard-gated until reprojection error &lt; 0.5 px; board-capture UI is not built, so this demo posts a precomputed result.</small></p>
+<div class="row"><input id="rp" value="0.31" size="6"> px <input id="fx" value="1400" size="6"> focal px <button class="act" id="calbtn">Upload calibration</button>
+<button class="act" id="startbtn">Start stream</button><button class="act" id="stopbtn">Stop</button></div><pre id="calout"></pre></div></section>
+
+<section id="s3" class="hide"><div class="panel"><h3>3 · Attention timeline &amp; heatmaps</h3><div id="tl"></div><h4>Zone dwell (frames in fixation)</h4><div id="zones"></div>
+<button class="act" id="csv">Export anonymised CSV</button></div></section>
+
+<section id="s4" class="hide"><div class="panel"><h3>4 · Privacy &amp; DPDP control centre</h3>
+<div class="row"><button class="act" id="att">Attestation</button><button class="act" id="ver">Verify audit chain</button><button class="act" id="rot">Rotate webhook secret</button></div>
+<div class="row" style="margin-top:8px"><input id="cref" value="cns_8839a1c2" size="14"><button class="act" id="creg">Register consent for stream</button><button class="act" id="crev">Revoke</button></div><pre id="pout"></pre></div></section>
+
+<section id="s5" class="hide"><div class="panel"><h3>5 · Developer console</h3>
+<div class="row">gpu% <input id="g" value="50" size="4"> temp°C <input id="t" value="60" size="4"> latency ms <input id="l" value="80" size="4"><button class="act" id="sim">Apply tier simulator</button></div>
+<pre id="json">waiting for frames…</pre></div></section>
+</main>
+<script>
+const $=id=>document.getElementById(id);let ws=null,frames=[],zoneCount={};
+const tabs=["Command","Calibration","Timeline","Privacy","Developer"];
+tabs.forEach((n,i)=>{const b=document.createElement("button");b.textContent=n;b.onclick=()=>show(i+1);b.id="tab"+(i+1);$("nav").appendChild(b)});
+function show(k){for(let i=1;i<=5;i++){$("s"+i).classList.toggle("hide",i!==k);$("tab"+i).classList.toggle("on",i===k)}}show(1);
+const H=()=>({"Authorization":"Bearer "+$("tok").value,"Content-Type":"application/json"});
+async function api(m,u,b){const r=await fetch(u,{method:m,headers:H(),body:b?JSON.stringify(b):undefined});const t=await r.text();if(!r.ok)throw new Error(r.status+" "+t);return r.status+" "+t}
+async function showApiResult(target,operation){try{$(target).textContent=await operation()}catch(e){$(target).textContent="Request failed: "+e.message}}
+let ensuredDemoStreamId=null;
+async function ensureDemoStream(){
+ const streamId=$("sid").value;if(ensuredDemoStreamId===streamId)return;
+ const r=await fetch("/v2/streams",{method:"POST",headers:H(),body:JSON.stringify({stream_id:streamId,source:"synthetic"})});
+ if(r.status===409){ensuredDemoStreamId=streamId;return}
+ if(!r.ok)throw new Error(r.status+" "+await r.text());
+ ensuredDemoStreamId=streamId;
+ return await r.json();
+}
+let webcamRunning=false,webcamTimer=null,webcamBusy=false,webcamPreviewUrl=null,webcamLastFrameSeq=null;
+$("webcamStart").onclick=startWebcam;
+$("webcamStop").onclick=stopWebcam;
+async function startWebcam(){
+ if(!$("tok").value){$("webcamStatus").textContent="Enter a bearer token before starting.";return}
+ if(!["localhost","127.0.0.1","::1"].includes(location.hostname)){$("webcamStatus").textContent="Webcam mode is restricted to a localhost SightLine server.";return}
+ $("webcamStatus").textContent="Opening the laptop camera…";
+ try{
+  const r=await fetch("/v2/webcam/start",{method:"POST",headers:H()}),body=await r.text();
+  if(!r.ok)throw new Error(body);
+  webcamRunning=true;$("webcamStart").disabled=true;$("webcamStop").disabled=false;
+  $("webcamStatus").textContent="Camera active; face detection starting…";pollWebcamFrame();
+ }catch(e){webcamRunning=false;$("webcamStart").disabled=false;$("webcamStop").disabled=true;$("webcamStatus").textContent="Camera could not start: "+e.message}
+}
+async function stopWebcam(){
+ const wasRunning=webcamRunning;webcamRunning=false;
+ if(webcamTimer){clearTimeout(webcamTimer);webcamTimer=null}
+ let stopError=null;
+ if(wasRunning){try{const r=await fetch("/v2/webcam/stop",{method:"POST",headers:H()});if(!r.ok)stopError=await r.text()}catch(e){stopError=e.message}}
+ if(webcamPreviewUrl){URL.revokeObjectURL(webcamPreviewUrl);webcamPreviewUrl=null}
+ webcamLastFrameSeq=null;
+ $("webcamPreview").removeAttribute("src");$("webcamOverlay").getContext("2d").clearRect(0,0,$("webcamOverlay").width,$("webcamOverlay").height);
+ $("webcamStart").disabled=false;$("webcamStop").disabled=true;$("webcamStatus").textContent=stopError?"Could not stop camera: "+stopError:"Camera is off.";
+}
+async function pollWebcamFrame(){
+ if(!webcamRunning||webcamBusy)return;
+ const pollStarted=performance.now();
+ webcamBusy=true;
+ try{
+  const r=await fetch("/v2/webcam/frame",{headers:H(),cache:"no-store"});
+  if(!r.ok){const detail=await r.text();$("webcamStatus").textContent=`Webcam frame failed (${r.status}): ${detail}`;webcamRunning=false;$("webcamStart").disabled=false;$("webcamStop").disabled=true;return}
+  const result=await r.json(),canvas=$("webcamOverlay"),ctx=canvas.getContext("2d"),[width,height]=result.frame_size_px;
+  if(result.frame_seq!==webcamLastFrameSeq){
+   if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height;$("webcamWrap").style.aspectRatio=`${width}/${height}`}
+   const bytes=Uint8Array.from(atob(result.preview_jpeg_base64),c=>c.charCodeAt(0)),url=URL.createObjectURL(new Blob([bytes],{type:"image/jpeg"}));
+   $("webcamPreview").src=url;if(webcamPreviewUrl)URL.revokeObjectURL(webcamPreviewUrl);webcamPreviewUrl=url;webcamLastFrameSeq=result.frame_seq;
+   ctx.clearRect(0,0,width,height);ctx.strokeStyle="#2fbf71";ctx.lineWidth=3;ctx.font="14px system-ui";ctx.fillStyle="#2fbf71";
+   result.faces.forEach(face=>{const [x,y,w,h]=face.box_px,mirroredX=width-x-w;ctx.strokeRect(mirroredX,y,w,h);ctx.fillText("face",mirroredX,y>18?y-5:y+16)});
+  }
+  $("webcamStatus").textContent=`${result.faces.length} face(s) · ${result.capture_fps} camera fps · ${result.processing_ms} ms detection`;
+ }catch(e){webcamRunning=false;$("webcamStart").disabled=false;$("webcamStop").disabled=true;$("webcamStatus").textContent="Webcam request failed: "+e.message}
+ finally{webcamBusy=false;if(webcamRunning)webcamTimer=setTimeout(pollWebcamFrame,Math.max(0,Math.ceil(1000/30-(performance.now()-pollStarted))))}
+}
+window.addEventListener("pagehide",()=>{if(webcamRunning)fetch("/v2/webcam/stop",{method:"POST",headers:H(),keepalive:true})});
+$("conn").onclick=async()=>{try{if(!$("tok").value)throw new Error("enter a bearer token first");await ensureDemoStream();if(ws)ws.close();const p=(location.protocol==="https:"?"wss://":"ws://")+location.host+"/v2/streams/"+encodeURIComponent($("sid").value)+"/gaze";
+ ws=new WebSocket(p,["bearer."+$("tok").value]);ws.onopen=()=>$("hud").textContent="connected · synthetic demo";ws.onclose=e=>$("hud").textContent="synthetic demo disconnected · "+e.code;ws.onerror=()=>$("hud").textContent="WebSocket error · check stream and server";ws.onmessage=e=>onFrame(JSON.parse(e.data))}catch(e){$("hud").textContent="Could not connect: "+e.message}};
+const COL={fixation:"#2fbf71",smooth_pursuit:"#27c1d9",saccade:"#6c8cff",blink:"#e0a526",occluded_abstain:"#e5484d",out_of_frame:"#444"};
+function onFrame(f){frames.push(f);if(frames.length>240)frames.shift();$("tier").textContent=f.degradation_level;$("tier").className="pill "+f.degradation_level;
+ $("hud").textContent=`SIMULATION · ${f.stream_id} · seq ${f.frame_seq} · ${f.latency_ms} ms · ${f.consent_context.policy_tag}`;$("json").textContent=JSON.stringify(f,null,1);
+ f.subjects.forEach(s=>{if(s.eye_state==="fixation"&&s.hit&&s.hit.zone_id){const k=s.hit.zone_id+" "+(s.hit.body_part_zone||"");zoneCount[k]=(zoneCount[k]||0)+1}});draw(f);if(f.frame_seq%6===0)timeline()}
+function draw(f){const c=$("cv"),x=c.getContext("2d");x.clearRect(0,0,c.width,c.height);const sx=z=>c.width/2+z[0]*90,sz=z=>c.height-30-z[2]*80;
+ x.strokeStyle="#223654";for(let m=0;m<=5;m++){x.beginPath();x.moveTo(0,c.height-30-m*80);x.lineTo(c.width,c.height-30-m*80);x.stroke();x.fillStyle="#6b7f9c";x.fillText(m+" m",4,c.height-34-m*80)}
+ f.subjects.forEach(s=>{const o=s.eye_origin_3d_m;x.fillStyle="#fff";x.beginPath();x.arc(sx(o),sz(o),5,0,7);x.fill();
+  if(s.gaze_unit_vec_3d){const v=s.gaze_unit_vec_3d,L=6,u=s.angular_uncertainty_deg*Math.PI/180,a=Math.atan2(v[0],v[2]);const solid=["fixation","smooth_pursuit"].includes(s.eye_state)&&["L0","L1"].includes(f.degradation_level);
+   x.fillStyle=COL[s.eye_state]+"33";x.beginPath();x.moveTo(sx(o),sz(o));for(const d of[-u,u]){x.lineTo(sx(o)+Math.sin(a+d)*L*90,sz(o)-Math.cos(a+d)*L*80)}x.closePath();x.fill();
+   x.strokeStyle=COL[s.eye_state];x.setLineDash(solid?[]:[6,5]);x.lineWidth=solid?2.5:1.2;x.beginPath();x.moveTo(sx(o),sz(o));x.lineTo(sx(o)+v[0]*L*90,sz(o)-v[2]*L*80);x.stroke();x.setLineDash([])}
+  if(s.hit&&s.hit.hit_point_3d_m){const p=s.hit.hit_point_3d_m;x.fillStyle="#fff";x.fillRect(sx(p)-4,sz(p)-4,8,8);x.fillText((s.hit.body_part_zone||"?")+" "+s.hit.zone_id,sx(p)+8,sz(p)-6)}
+  x.fillStyle=COL[s.eye_state];x.fillText(s.eye_state+" "+s.dwell_ms+" ms",sx(o)+8,sz(o)+14)})}
+function timeline(){let h="";frames.length&&frames[0].subjects.forEach((_,si)=>{h+=`<div>person ${frames[0].subjects[si].person_id}</div><div class="strip">`+frames.map(f=>`<i style="background:${COL[f.subjects[si].eye_state]}"></i>`).join("")+"</div>"});$("tl").innerHTML=h;
+ const m=Math.max(1,...Object.values(zoneCount));$("zones").innerHTML=Object.entries(zoneCount).sort().map(([k,v])=>`<div><small>${k} (${v})</small><div class="bar" style="width:${v/m*100}%"></div></div>`).join("")}
+$("csv").onclick=()=>{let r="zone,fixation_frames\n"+Object.entries(zoneCount).map(([k,v])=>`"${k}",${v}`).join("\n");const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([r]));a.download="dwell_summary.csv";a.click()};
+$("calbtn").onclick=()=>showApiResult("calout",async()=>{await ensureDemoStream();const f=+$("fx").value;return await api("POST","/v2/calibration",{stream_id:$("sid").value,image_size:[1920,1080],K:[[f,0,960],[0,f,540],[0,0,1]],D:[0,0,0,0,0],reproj_error_px:+$("rp").value})});
+$("startbtn").onclick=()=>showApiResult("calout",async()=>{await ensureDemoStream();return await api("POST","/v2/streams/"+encodeURIComponent($("sid").value)+"/start")});$("stopbtn").onclick=()=>showApiResult("calout",()=>api("POST","/v2/streams/"+encodeURIComponent($("sid").value)+"/stop"));
+$("att").onclick=()=>showApiResult("pout",()=>api("GET","/v2/privacy/attestation"));$("ver").onclick=()=>showApiResult("pout",()=>api("GET","/v2/privacy/audit/verify"));
+$("rot").onclick=()=>showApiResult("pout",()=>api("POST","/v2/webhooks/rotate"));
+$("creg").onclick=()=>showApiResult("pout",()=>api("POST","/v2/consent",{ref_id:$("cref").value,stream_id:$("sid").value}));$("crev").onclick=()=>showApiResult("pout",()=>api("DELETE","/v2/consent/"+encodeURIComponent($("cref").value)));
+$("sim").onclick=()=>showApiResult("json",()=>api("POST","/v2/dev/degradation/"+encodeURIComponent($("sid").value),{gpu_util_pct:+$("g").value,temp_c:+$("t").value,latency_ms:+$("l").value}));
+</script></body></html>

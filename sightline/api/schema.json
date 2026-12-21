@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sightline.local/schemas/telemetry-2.0.json",
+  "title": "SightLine WebSocket telemetry frame v2.0 (PRD Listing 12.1)",
+  "type": "object",
+  "required": ["schema_version", "stream_id", "frame_seq", "timestamp_ms", "latency_ms", "degradation_level",
+               "coordinate_frame", "privacy_mode", "consent_context", "subjects"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": "2.0"},
+    "stream_id": {"type": "string", "minLength": 1},
+    "frame_seq": {"type": "integer", "minimum": 0},
+    "timestamp_ms": {"type": "integer", "minimum": 0},
+    "latency_ms": {"type": "number", "minimum": 0},
+    "degradation_level": {"enum": ["L0", "L1", "L2", "L3", "L4"]},
+    "coordinate_frame": {"const": "opencv_rdf_camera"},
+    "privacy_mode": {"const": "ram_only_ephemeral"},
+    "consent_context": {
+      "type": "object",
+      "required": ["policy_tag", "consent_ref_id", "age_context_minor"],
+      "additionalProperties": false,
+      "properties": {
+        "policy_tag": {"type": "string"},
+        "consent_ref_id": {"type": ["string", "null"]},
+        "age_context_minor": {"type": "boolean"}
+      },
+      "if": {"properties": {"age_context_minor": {"const": true}}},
+      "then": {"properties": {"consent_ref_id": {"type": "string", "pattern": "^cns_[0-9a-f]{8}$"}}}
+    },
+    "subjects": {"type": "array", "items": {"$ref": "#/$defs/subject"}}
+  },
+  "$defs": {
+    "vec3": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+    "subject": {
+      "type": "object",
+      "required": ["person_id", "eye_origin_3d_m", "gaze_unit_vec_3d", "angular_uncertainty_deg", "eye_state", "dwell_ms", "ear_score", "hit"],
+      "additionalProperties": false,
+      "properties": {
+        "person_id": {"type": "integer", "minimum": 0},
+        "eye_origin_3d_m": {"$ref": "#/$defs/vec3"},
+        "gaze_unit_vec_3d": {"oneOf": [{"$ref": "#/$defs/vec3"}, {"type": "null"}]},
+        "angular_uncertainty_deg": {"type": "number", "exclusiveMinimum": 0},
+        "eye_state": {"enum": ["fixation", "smooth_pursuit", "saccade", "blink", "occluded_abstain", "out_of_frame"]},
+        "dwell_ms": {"type": "integer", "minimum": 0},
+        "ear_score": {"type": "number", "minimum": 0},
+        "hit": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/hit"}]}
+      }
+    },
+    "hit": {
+      "type": "object",
+      "required": ["target_type", "target_person_id", "body_part_zone", "zone_id", "sub_zone", "depth_m", "hit_point_3d_m",
+                   "fusion_score", "z_buffer_rank", "confidence"],
+      "additionalProperties": false,
+      "properties": {
+        "target_type": {"enum": ["human_capsule", "background"]},
+        "target_person_id": {"type": ["integer", "null"]},
+        "body_part_zone": {"type": ["string", "null"]},
+        "zone_id": {"oneOf": [{"type": "null"}, {"type": "string", "pattern": "^Z(0[1-9]|1[0-8])$"}]},
+        "sub_zone": {"type": ["string", "null"]},
+        "depth_m": {"type": ["number", "null"]},
+        "hit_point_3d_m": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/vec3"}]},
+        "fusion_score": {"type": "number", "minimum": 0, "maximum": 1.0001},
+        "z_buffer_rank": {"type": ["integer", "null"], "minimum": 0},
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1}
+      }
+    }
+  }
+}

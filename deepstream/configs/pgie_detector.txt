@@ -1,0 +1,15 @@
+# nvinfer config for RF-DETR / D-FINE (Apache-2.0). Engine path is a PLACEHOLDER: build per device (SM87 Orin / SM89 Ada).
+[property]
+gpu-id=0
+net-scale-factor=0.00392156862745098
+model-engine-file=/opt/sightline/engines/rfdetr_fp16_sm87.engine
+batch-size=1
+network-mode=2            # 2 = FP16 (INT8 only after calibration passes the <0.5% AUC gate)
+num-detected-classes=1
+interval=0
+gie-unique-id=1
+process-mode=1
+network-type=0
+cluster-mode=4            # no clustering: DETR-style heads are NMS-free; supply a custom parser
+parse-bbox-func-name=NvDsInferParseRFDETR   # TODO: custom parser lib (not written)
+custom-lib-path=/opt/sightline/lib/libnvdsinfer_rfdetr.so

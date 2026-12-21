@@ -1,0 +1,19 @@
+{
+  "_note": "Hashes are deliberately EMPTY: no weights have been downloaded or vetted yet (Phase 1 task). Dev mode WARNs; --release BLOCKs until each sha256 is pinned and each audit_cleared is true after legal review (PRD Sec 10.1).",
+  "packages": [
+    {"name": "numpy", "version": "2.x", "license": "BSD-3-Clause"},
+    {"name": "opencv-python", "version": "4.x", "license": "Apache-2.0"},
+    {"name": "fastapi", "version": "0.x", "license": "MIT"},
+    {"name": "pydantic", "version": "2.x", "license": "MIT"},
+    {"name": "uvicorn", "version": "0.x", "license": "BSD-3-Clause"}
+  ],
+  "weights": [
+    {"name": "rf-detr-coco", "license": "Apache-2.0", "sha256": "", "audit_required": true, "audit_cleared": false},
+    {"name": "dinov2-vit-b14", "license": "Apache-2.0", "sha256": "", "audit_required": true, "audit_cleared": false},
+    {"name": "gaze-lle-decoder", "license": "MIT", "sha256": "", "audit_required": true, "audit_cleared": false},
+    {"name": "l2cs-net", "license": "MIT", "sha256": "", "audit_required": true, "audit_cleared": false},
+    {"name": "capstare", "license": "UNKNOWN-confirm-repo", "sha256": "", "audit_required": true, "audit_cleared": false},
+    {"name": "depth-anything-v2-small", "license": "Apache-2.0", "sha256": "", "audit_required": true, "audit_cleared": false},
+    {"name": "dwpose-wholebody", "license": "Apache-2.0", "sha256": "", "audit_required": true, "audit_cleared": false}
+  ]
+}
