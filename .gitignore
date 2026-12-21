@@ -1,0 +1,10 @@
+models/openvino/
+__pycache__/
+*.py[cod]
+.venv/Lib/site-packages/openvino/
+.venv/Lib/site-packages/openvino_telemetry/
+.venv/Lib/site-packages/openvino-*.dist-info/
+.venv/Lib/site-packages/openvino_telemetry-*.dist-info/
+.venv/Scripts/benchmark_app.exe
+.venv/Scripts/opt_in_out.exe
+.venv/Scripts/ovc.exe

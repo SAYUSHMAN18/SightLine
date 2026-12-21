@@ -127,6 +127,11 @@ GOOD_CAL = {"stream_id": "cam1", "image_size": [1920, 1080], "K": [[1400, 0, 960
 
 
 class FakeWebcam:
+    gaze_enabled = False
+    mode = "face_presence_only"
+    model_name = None
+    inference_device = None
+
     def __init__(self):
         self.is_running = False
         self.last_error = None
@@ -146,6 +151,9 @@ class FakeWebcam:
             "frame_seq": 1,
             "capture_fps": 10.0,
             "processing_ms": 25.0,
+            "capture_read_ms": 8.0,
+            "encoding_ms": 2.0,
+            "loop_ms": 36.0,
             "frame_size_px": [320, 240],
             "mode": "face_presence_only",
             "gaze_estimation": "not_available_without_gaze_models",
@@ -258,6 +266,35 @@ def test_token_in_query_string_not_accepted_by_default(client):
 def test_webcam_routes_require_authorization(client):
     assert client.post("/v2/webcam/start").status_code == 401
     assert client.get("/v2/webcam/frame").status_code == 401
+
+
+def test_webcam_pointer_calibration_requires_gaze_model_and_returns_mapping(client):
+    webcam = FakeWebcam()
+    client.app_ctx["state"]["webcam"] = webcam
+    points = [
+        {
+            "yaw_deg": yaw,
+            "pitch_deg": pitch,
+            "target_x": target_x,
+            "target_y": target_y,
+        }
+        for yaw, target_x in ((-15.0, 0.1), (0.0, 0.5), (15.0, 0.9))
+        for pitch, target_y in ((-10.0, 0.1), (0.0, 0.5), (10.0, 0.9))
+    ]
+
+    assert client.post("/v2/webcam/calibration", json={"points": points}).status_code == 401
+    assert client.post(
+        "/v2/webcam/calibration", json={"points": points}, headers=ADMIN()
+    ).status_code == 409
+
+    webcam.gaze_enabled = True
+    response = client.post(
+        "/v2/webcam/calibration", json={"points": points}, headers=ADMIN()
+    )
+    assert response.status_code == 200
+    assert len(response.json()["coefficients_xy"]) == 2
+    actions = [json.loads(line)["action"] for line in client.audit_path.read_text().splitlines()]
+    assert actions == ["webcam.gaze_calibration"]
 
 
 def test_webcam_start_frame_and_stop(client):

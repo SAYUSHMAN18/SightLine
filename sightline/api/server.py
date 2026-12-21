@@ -16,6 +16,11 @@ from ..core.calibration import calibrate_intrinsics
 from ..core.degradation import DegradationGovernor
 from ..pipeline.engine import SightLinePipeline
 from ..pipeline.scenarios import AttentionScene
+from ..perception.gaze_calibration import fit_gaze_calibration
+from ..perception.openvino_gaze import (
+    OpenVINOGazeEstimator,
+    model_assets_available,
+)
 from ..perception.webcam import LocalWebcam, WebcamFaceDetector, WebcamUnavailable
 from ..privacy import webhooks as wh
 from ..privacy.audit import AuditLog, verify_chain
@@ -49,6 +54,17 @@ class ConsentIn(BaseModel):
 
 class WebhookIn(BaseModel):
     url: str
+
+
+class GazeCalibrationPoint(BaseModel):
+    yaw_deg: float
+    pitch_deg: float
+    target_x: float = Field(ge=0.0, le=1.0)
+    target_y: float = Field(ge=0.0, le=1.0)
+
+
+class GazeCalibrationIn(BaseModel):
+    points: list[GazeCalibrationPoint]
 
 
 class TierSim(BaseModel):
@@ -90,6 +106,7 @@ class Settings(BaseModel):
     allow_query_token: bool = False
     frame_interval_s: float = 1 / 30
     loop_scene: bool = True
+    openvino_model_dir: str | None = None
 
 
 def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
@@ -102,7 +119,12 @@ def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
     consents = ConsentStore()
     hub = Hub()
     secrets = wh.SecretRing(S.webhook_secret)
-    webcam_detector = WebcamFaceDetector()
+    if S.openvino_model_dir:
+        if not model_assets_available(S.openvino_model_dir):
+            raise ValueError(f"No complete OpenVINO gaze model bundle at {S.openvino_model_dir}")
+        webcam_detector = OpenVINOGazeEstimator(S.openvino_model_dir)
+    else:
+        webcam_detector = WebcamFaceDetector()
     state: dict = {"streams": {}, "webhook_urls": [], "jobs": {}, "tasks": {}, "sim": {}, "lat": []}
     state["webcam"] = LocalWebcam(webcam_detector)
 
@@ -155,20 +177,28 @@ def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
 
     @app.get("/v2/system/capabilities", dependencies=[Depends(principal("stream:read"))])
     def system_capabilities():
+        webcam_gaze = state["webcam"].gaze_enabled
         return {
             "environment": S.environment,
             "production_ready": False,
             "gaze_inference": {
-                "status": "unavailable",
-                "reason": "No real model adapters or approved, hash-pinned model weights are configured.",
+                "status": "experimental_local_model" if webcam_gaze else "unavailable",
+                "reason": (
+                    "The local webcam has an Apache-2.0 OpenVINO gaze model; results are experimental, "
+                    "not calibrated, and not validated for attention analytics."
+                    if webcam_gaze
+                    else "No local gaze model bundle is configured."
+                ),
             },
             "stream_pipeline": {
                 "status": "synthetic_demo_only",
                 "enabled": not is_production,
             },
             "webcam": {
-                "status": "face_presence_only",
-                "gaze_estimation": False,
+                "status": "experimental_gaze" if webcam_gaze else "face_presence_only",
+                "gaze_estimation": webcam_gaze,
+                "model": state["webcam"].model_name,
+                "inference_device": state["webcam"].inference_device,
                 "max_frame_size_px": [640, 480],
             },
         }
@@ -180,8 +210,28 @@ def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
         except WebcamUnavailable as exc:
             raise HTTPException(503, str(exc)) from exc
         if started:
-            audit.append(who["sub"], "webcam.start", {"mode": "face_presence_only"})
-        return {"state": "running", "mode": "face_presence_only"}
+            audit.append(who["sub"], "webcam.start", {"mode": state["webcam"].mode})
+        return {
+            "state": "running",
+            "mode": state["webcam"].mode,
+            "gaze_estimation": state["webcam"].gaze_enabled,
+            "inference_device": state["webcam"].inference_device,
+        }
+
+    @app.post("/v2/webcam/calibration")
+    def calibrate_webcam_pointer(c: GazeCalibrationIn, who=Depends(principal("stream:write"))):
+        if not state["webcam"].gaze_enabled:
+            raise HTTPException(409, "a local gaze model is required for pointer calibration")
+        points = [
+            (point.yaw_deg, point.pitch_deg, point.target_x, point.target_y)
+            for point in c.points
+        ]
+        try:
+            calibration = fit_gaze_calibration(points)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        audit.append(who["sub"], "webcam.gaze_calibration", {"points": len(points)})
+        return calibration.to_dict()
 
     @app.post("/v2/webcam/stop")
     async def stop_webcam(who=Depends(principal("stream:write"))):

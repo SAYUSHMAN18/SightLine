@@ -1,5 +1,6 @@
 """Dev server: python -m scripts.serve  -> prints admin JWT; open http://localhost:8000/ (paste token)."""
 import os
+from pathlib import Path
 from secrets import token_urlsafe
 from typing import Mapping
 
@@ -7,6 +8,7 @@ import uvicorn
 
 from sightline.api.server import create_app, Settings
 from sightline.api.auth import issue
+from sightline.perception.openvino_gaze import model_assets_available
 
 
 def load_settings(env: Mapping[str, str] | None = None) -> tuple[Settings, str | None]:
@@ -43,11 +45,18 @@ def load_settings(env: Mapping[str, str] | None = None) -> tuple[Settings, str |
         audit_path = audit_path or "./audit.jsonl"
         admin_token = issue(jwt_secret, "admin", ["admin"])
 
+    model_dir = config.get("SIGHTLINE_OPENVINO_MODEL_DIR")
+    if env is None and not model_dir:
+        default_dir = Path(__file__).resolve().parents[1] / "models" / "openvino"
+        if model_assets_available(default_dir):
+            model_dir = str(default_dir)
+
     settings = Settings(
         jwt_secret=jwt_secret,
         webhook_secret=webhook_secret,
         audit_path=audit_path,
         environment=mode,
+        openvino_model_dir=model_dir,
     )
     return settings, admin_token
 

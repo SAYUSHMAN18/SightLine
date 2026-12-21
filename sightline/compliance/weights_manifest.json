@@ -1,11 +1,12 @@
 {
-  "_note": "Hashes are deliberately EMPTY: no weights have been downloaded or vetted yet (Phase 1 task). Dev mode WARNs; --release BLOCKs until each sha256 is pinned and each audit_cleared is true after legal review (PRD Sec 10.1).",
+  "_note": "OpenVINO gaze model assets are pinned to Apache-2.0 Open Model Zoo artifacts and hash-verified. Other listed weights remain unpinned; --release remains blocked until each sha256 is pinned and audit_cleared is true (PRD Sec 10.1).",
   "packages": [
     {"name": "numpy", "version": "2.x", "license": "BSD-3-Clause"},
     {"name": "opencv-python", "version": "4.x", "license": "Apache-2.0"},
     {"name": "fastapi", "version": "0.x", "license": "MIT"},
     {"name": "pydantic", "version": "2.x", "license": "MIT"},
-    {"name": "uvicorn", "version": "0.x", "license": "BSD-3-Clause"}
+    {"name": "uvicorn", "version": "0.x", "license": "BSD-3-Clause"},
+    {"name": "openvino", "version": "2025.4+", "license": "Apache-2.0"}
   ],
   "weights": [
     {"name": "rf-detr-coco", "license": "Apache-2.0", "sha256": "", "audit_required": true, "audit_cleared": false},
@@ -14,6 +15,14 @@
     {"name": "l2cs-net", "license": "MIT", "sha256": "", "audit_required": true, "audit_cleared": false},
     {"name": "capstare", "license": "UNKNOWN-confirm-repo", "sha256": "", "audit_required": true, "audit_cleared": false},
     {"name": "depth-anything-v2-small", "license": "Apache-2.0", "sha256": "", "audit_required": true, "audit_cleared": false},
-    {"name": "dwpose-wholebody", "license": "Apache-2.0", "sha256": "", "audit_required": true, "audit_cleared": false}
+    {"name": "dwpose-wholebody", "license": "Apache-2.0", "sha256": "", "audit_required": true, "audit_cleared": false},
+    {"name": "openvino-face-detection-retail-0004-fp16-xml", "license": "Apache-2.0", "sha256": "8675f0b00d91a4b5048d0e9caf492d7b48e80c9150db23429bb92c0428b97447", "audit_required": true, "audit_cleared": true},
+    {"name": "openvino-face-detection-retail-0004-fp16-bin", "license": "Apache-2.0", "sha256": "d0a8ca818c657b454ce6118715c49027b1b70d9d85a83a9a4a6606d773b02dfe", "audit_required": true, "audit_cleared": true},
+    {"name": "openvino-facial-landmarks-35-adas-0002-fp16-xml", "license": "Apache-2.0", "sha256": "b6158ac7d58f45b948aa21bcf36271092cf0ae38040b29d269ea0df1f69684f6", "audit_required": true, "audit_cleared": true},
+    {"name": "openvino-facial-landmarks-35-adas-0002-fp16-bin", "license": "Apache-2.0", "sha256": "f75558439fa2a9a183174ed3f43eeaa8eb61024aac1aab907813cb40cc9823b9", "audit_required": true, "audit_cleared": true},
+    {"name": "openvino-head-pose-estimation-adas-0001-fp16-xml", "license": "Apache-2.0", "sha256": "7a00509b02c15371c8156b848daf2825a061488b6f1b257ccbb648596c0a1ef3", "audit_required": true, "audit_cleared": true},
+    {"name": "openvino-head-pose-estimation-adas-0001-fp16-bin", "license": "Apache-2.0", "sha256": "035c41b04268c4541fc0d7fc4a131070bc2d424324ad8e1163f83953ee8bb0b1", "audit_required": true, "audit_cleared": true},
+    {"name": "openvino-gaze-estimation-adas-0002-fp16-xml", "license": "Apache-2.0", "sha256": "bc94af22a5185271fbb4b66fd26b6eadead6a2c07f40e063fdeb7bcb22deb84d", "audit_required": true, "audit_cleared": true},
+    {"name": "openvino-gaze-estimation-adas-0002-fp16-bin", "license": "Apache-2.0", "sha256": "780f9b184f91967c0fb6a925d6f7b8841931d52e44cfab60e3cce3560072b2d6", "audit_required": true, "audit_cleared": true}
   ]
 }

@@ -18,6 +18,12 @@ pre{background:#0a1322;padding:10px;border-radius:6px;overflow:auto;max-height:3
 #webcamPreview,#webcamOverlay{position:absolute;inset:0;width:100%;height:100%}
 #webcamPreview{object-fit:fill;transform:scaleX(-1)}
 #webcamOverlay{max-width:none;background:transparent;pointer-events:none}
+#gazePointer{position:fixed;left:0;top:0;width:22px;height:22px;border:2px solid #fff;border-radius:50%;background:#27c1d9aa;box-shadow:0 0 0 5px #27c1d955;pointer-events:none;opacity:0;z-index:10001;transition:left 100ms linear,top 100ms linear,opacity 120ms}
+#gazePointer.visible{opacity:1}
+#gazeCalibrationOverlay{position:fixed;inset:0;z-index:10002;background:#07101de8;pointer-events:none}
+#gazeCalibrationTarget{position:absolute;width:34px;height:34px;border:3px solid #fff;border-radius:50%;transform:translate(-50%,-50%);box-shadow:0 0 0 8px #27c1d966}
+#gazeCalibrationNote{position:absolute;top:16px;left:50%;transform:translateX(-50%);padding:12px 18px;background:#16263d;border:1px solid #27c1d9;border-radius:8px;text-align:center;max-width:min(90vw,520px)}
+[hidden]{display:none!important}
 </style></head><body>
 <header><h1>SIGHTLINE</h1>
 <nav id="nav"></nav>
@@ -26,13 +32,14 @@ pre{background:#0a1322;padding:10px;border-radius:6px;overflow:auto;max-height:3
 <main>
 <div class="panel row"><label for="tok">Bearer token</label><input id="tok" type="password" autocomplete="off" placeholder="Paste development token" size="38"><label for="sid">Stream ID</label><input id="sid" value="demo_cam" size="12">
 <button class="act" id="conn">Create / connect demo</button><small>Token rides the WebSocket subprotocol, never the URL.</small></div>
-<div class="panel notice" role="status"><strong>Real gaze inference is unavailable.</strong> Stream and batch results are synthetic; laptop camera mode only detects faces. Approved model adapters, cleared weights, and real-data validation are not configured.</div>
+<div class="panel notice" role="status"><strong>Local webcam gaze is experimental.</strong> A nine-point personal calibration can map the gaze estimate to a virtual pointer inside this page only. It never moves the Windows cursor. Stream and batch results remain synthetic.</div>
 
 <section id="s1">
 <div class="panel">
-<h3>Live laptop webcam <small>(local face detection demo; not gaze tracking)</small></h3>
-<p><small>The local Python server captures the webcam and keeps frames in RAM; it provides a live preview without recording frames. Face boxes only: no identity or gaze estimate.</small></p>
-<div class="row"><button class="act" id="webcamStart">Start webcam</button><button class="act" id="webcamStop" disabled>Stop webcam</button><small id="webcamStatus">Camera is off.</small></div>
+<h3>Live laptop webcam <small>(local OpenVINO gaze-direction estimate)</small></h3>
+<p><small>Frames stay in RAM. The overlay ray shows approximate camera-relative gaze from between the eyes; it is not a screen target. Calibration is required for a page pointer. Calibration is memory-only and must be repeated after reloading or moving the camera. Without the model bundle, this falls back to face detection only.</small></p>
+<div class="row"><button class="act" id="webcamStart">Start webcam</button><button class="act" id="webcamStop" disabled>Stop webcam</button><button class="act" id="calibratePointer" disabled>Calibrate page pointer (9 points)</button><button class="act" id="validatePointer" disabled>Validate mapping (5 held-out points)</button><button class="act" id="clearPointer" disabled>Clear calibration</button><small id="webcamStatus">Camera is off.</small></div>
+<p><small id="gazeCalibrationStatus">Start the camera before calibrating. After calibration, a five-point held-out check reports page-pixel error. The pointer is visual-only and never controls Windows.</small></p>
 <div class="camwrap" id="webcamWrap"><img id="webcamPreview" width="640" height="480" alt="Local webcam preview"><canvas id="webcamOverlay" width="640" height="480"></canvas></div>
 </div>
 <div class="panel"><h3>Synthetic command view <small>(not derived from the laptop camera)</small></h3><canvas id="cv" width="760" height="460"></canvas></div>
@@ -54,12 +61,23 @@ pre{background:#0a1322;padding:10px;border-radius:6px;overflow:auto;max-height:3
 <div class="row">gpu% <input id="g" value="50" size="4"> temp°C <input id="t" value="60" size="4"> latency ms <input id="l" value="80" size="4"><button class="act" id="sim">Apply tier simulator</button></div>
 <pre id="json">waiting for frames…</pre></div></section>
 </main>
+<div id="gazeCalibrationOverlay" hidden aria-hidden="true"><div id="gazeCalibrationNote" aria-live="polite"></div><div id="gazeCalibrationTarget"></div></div>
+<div id="gazePointer" aria-hidden="true"></div>
 <script>
 const $=id=>document.getElementById(id);let ws=null,frames=[],zoneCount={};
 const tabs=["Command","Calibration","Timeline","Privacy","Developer"];
 tabs.forEach((n,i)=>{const b=document.createElement("button");b.textContent=n;b.onclick=()=>show(i+1);b.id="tab"+(i+1);$("nav").appendChild(b)});
 function show(k){for(let i=1;i<=5;i++){$("s"+i).classList.toggle("hide",i!==k);$("tab"+i).classList.toggle("on",i===k)}}show(1);
-const H=()=>({"Authorization":"Bearer "+$("tok").value,"Content-Type":"application/json"});
+let bearerToken="";
+$("tok").addEventListener("input",()=>{
+ if($("tok").value){bearerToken=$("tok").value.trim();$("tok").value="";$("webcamStatus").textContent="Development token held in this page's memory; it is not saved."}
+});
+function currentBearerToken(){
+ if($("tok").value){bearerToken=$("tok").value.trim();$("tok").value=""}
+ if(!bearerToken)throw new Error("enter a bearer token first");
+ return bearerToken;
+}
+const H=()=>({"Authorization":"Bearer "+currentBearerToken(),"Content-Type":"application/json"});
 async function api(m,u,b){const r=await fetch(u,{method:m,headers:H(),body:b?JSON.stringify(b):undefined});const t=await r.text();if(!r.ok)throw new Error(r.status+" "+t);return r.status+" "+t}
 async function showApiResult(target,operation){try{$(target).textContent=await operation()}catch(e){$(target).textContent="Request failed: "+e.message}}
 let ensuredDemoStreamId=null;
@@ -72,28 +90,169 @@ async function ensureDemoStream(){
  return await r.json();
 }
 let webcamRunning=false,webcamTimer=null,webcamBusy=false,webcamPreviewUrl=null,webcamLastFrameSeq=null;
+let gazeCalibration=null,gazeCalibrationRun=null,gazeValidationRun=null,gazePointerPoint=null,gazePointerLastTime=0;
+const calibrationTargets=[[.08,.12],[.5,.12],[.92,.12],[.08,.5],[.5,.5],[.92,.5],[.08,.88],[.5,.88],[.92,.88]];
+const validationTargets=[[.25,.25],[.75,.25],[.25,.75],[.75,.75],[.5,.25]];
+const calibrationSamplesPerTarget=9,validationSamplesPerTarget=6;
+$("calibratePointer").onclick=startGazeCalibration;
+$("validatePointer").onclick=startGazeValidation;
+$("clearPointer").onclick=clearGazeCalibration;
 $("webcamStart").onclick=startWebcam;
 $("webcamStop").onclick=stopWebcam;
+function median(values){const sorted=[...values].sort((a,b)=>a-b),mid=Math.floor(sorted.length/2);return sorted.length%2?sorted[mid]:(sorted[mid-1]+sorted[mid])/2}
+function setGazePointer(x,y){
+ const pointer=$("gazePointer");
+ pointer.style.left=`${x*window.innerWidth}px`;pointer.style.top=`${y*window.innerHeight}px`;
+ pointer.classList.add("visible");
+}
+function predictGazePoint(yawDeg,pitchDeg){
+ const center=gazeCalibration.angle_center_deg,scale=gazeCalibration.angle_scale_deg;
+ const yaw=(yawDeg-center[0])/scale[0],pitch=(pitchDeg-center[1])/scale[1];
+ const features=[1,yaw,pitch,yaw*yaw,yaw*pitch,pitch*pitch];
+ const [coeffX,coeffY]=gazeCalibration.coefficients_xy;
+ const x=coeffX.reduce((sum,value,index)=>sum+value*features[index],0);
+ const y=coeffY.reduce((sum,value,index)=>sum+value*features[index],0);
+ return Number.isFinite(x)&&Number.isFinite(y)?[x,y]:null;
+}
+function updateGazePointer(result){
+ if(!gazeCalibration)return;
+ const face=result.faces.find(item=>item.gaze_status==="estimated"&&Array.isArray(item.gaze_angles_deg)&&item.gaze_angles_deg.length===2);
+ if(!face)return;
+ const [mappedX,mappedY]=predictGazePoint(...face.gaze_angles_deg)||[];
+ if(!Number.isFinite(mappedX)||!Number.isFinite(mappedY))return;
+ const target=[Math.max(.015,Math.min(.985,mappedX)),Math.max(.015,Math.min(.985,mappedY))];
+ gazePointerPoint=gazePointerPoint?[
+  gazePointerPoint[0]+.4*(target[0]-gazePointerPoint[0]),
+  gazePointerPoint[1]+.4*(target[1]-gazePointerPoint[1])
+ ]:target;
+ gazePointerLastTime=performance.now();setGazePointer(...gazePointerPoint);
+}
+function gazeOverlayRay(face,frameWidth){
+ const [x,y,w,h]=face.box_px,mirroredX=frameWidth-x-w;
+ let originX=mirroredX+w/2,originY=y+h/2;
+ const eyes=face.eye_boxes_px;
+ if(Array.isArray(eyes)&&eyes.length===2&&eyes.every(box=>Array.isArray(box)&&box.length===4&&box.every(Number.isFinite))){
+  originX=frameWidth-eyes.reduce((sum,box)=>sum+box[0]+box[2]/2,0)/2;
+  originY=eyes.reduce((sum,box)=>sum+box[1]+box[3]/2,0)/2;
+ }
+ const [gx,gy]=face.gaze_vector_model_xyz,length=Math.max(24,Math.min(w,h)*.7);
+ return {originX,originY,tipX:originX-gx*length,tipY:originY-gy*length};
+}
+function showGazeTarget(run,targets,stage){
+ const [x,y]=targets[run.targetIndex];
+ run.targetSamples=[];run.lastSampleSeq=null;run.minimumFrameSeq=webcamLastFrameSeq??-1;run.targetStartedAt=performance.now();
+ $("gazeCalibrationTarget").style.left=`${x*100}%`;$("gazeCalibrationTarget").style.top=`${y*100}%`;
+ $("gazeCalibrationNote").textContent=`Look at the dot and keep your head still · ${stage} target ${run.targetIndex+1} of ${targets.length}`;
+ const needed=stage==="Calibration"?calibrationSamplesPerTarget:validationSamplesPerTarget;
+ $("gazeCalibrationStatus").textContent=`${stage} target ${run.targetIndex+1}/${targets.length}: hold your gaze until ${needed} valid frames are collected.`;
+}
+function startGazeCalibration(){
+ if(!webcamRunning){$("gazeCalibrationStatus").textContent="Start the webcam before calibration.";return}
+ if(webcamLastFrameSeq===null){$("gazeCalibrationStatus").textContent="Waiting for the first camera frame…";return}
+ gazeCalibrationRun={targetIndex:0,samples:[]};
+ gazeValidationRun=null;
+ $("gazeCalibrationOverlay").hidden=false;$("gazeCalibrationOverlay").setAttribute("aria-hidden","false");
+ showGazeTarget(gazeCalibrationRun,calibrationTargets,"Calibration");
+}
+function startGazeValidation(){
+ if(!webcamRunning||!gazeCalibration){$("gazeCalibrationStatus").textContent="Start the webcam and complete calibration before validation.";return}
+ gazeValidationRun={targetIndex:0,errors:[]};
+ gazeCalibrationRun=null;
+ $("gazeCalibrationOverlay").hidden=false;$("gazeCalibrationOverlay").setAttribute("aria-hidden","false");
+ showGazeTarget(gazeValidationRun,validationTargets,"Validation");
+}
+function cancelGazeCalibration(message){
+ gazeCalibrationRun=null;gazeValidationRun=null;$("gazeCalibrationOverlay").hidden=true;$("gazeCalibrationOverlay").setAttribute("aria-hidden","true");
+ if(message)$("gazeCalibrationStatus").textContent=message;
+}
+async function finishGazeCalibration(){
+ const run=gazeCalibrationRun;gazeCalibrationRun=null;
+ $("gazeCalibrationNote").textContent="Fitting your personal gaze mapping…";
+ $("gazeCalibrationStatus").textContent="Fitting the nine-point calibration…";
+ try{
+  const response=await fetch("/v2/webcam/calibration",{method:"POST",headers:H(),body:JSON.stringify({points:run.samples})});
+  const body=await response.text();if(!response.ok)throw new Error(`${response.status} ${body}`);
+  gazeCalibration=JSON.parse(body);gazePointerPoint=null;$("clearPointer").disabled=false;$("validatePointer").disabled=false;
+  $("gazeCalibrationStatus").textContent="Calibration ready. Run the five held-out targets to measure your personal mapping error.";
+  cancelGazeCalibration();
+ }catch(error){
+  cancelGazeCalibration(`Calibration failed: ${error.message}`);
+ }
+}
+function collectGazeAngles(result,run,needed,stage,total){
+ if(!run||performance.now()-run.targetStartedAt<400)return null;
+ if(!Number.isFinite(result.frame_seq)||result.frame_seq<=run.minimumFrameSeq||result.frame_seq===run.lastSampleSeq)return null;
+ run.lastSampleSeq=result.frame_seq;
+ const face=result.faces.find(item=>item.gaze_status==="estimated"&&Array.isArray(item.gaze_angles_deg)&&item.gaze_angles_deg.length===2);
+ if(!face)return null;
+ const [yawDeg,pitchDeg]=face.gaze_angles_deg;
+ if(!Number.isFinite(yawDeg)||!Number.isFinite(pitchDeg))return null;
+ run.targetSamples.push([yawDeg,pitchDeg]);
+ $("gazeCalibrationStatus").textContent=`${stage} target ${run.targetIndex+1}/${total}: ${run.targetSamples.length}/${needed} valid frames.`;
+ if(run.targetSamples.length<needed)return null;
+ return [median(run.targetSamples.map(sample=>sample[0])),median(run.targetSamples.map(sample=>sample[1]))];
+}
+function collectCalibrationFrame(result){
+ const run=gazeCalibrationRun;if(!run)return;
+ const angles=collectGazeAngles(result,run,calibrationSamplesPerTarget,"Calibration",calibrationTargets.length);
+ if(!angles)return;
+ const [targetX,targetY]=calibrationTargets[run.targetIndex];
+ run.samples.push(...run.targetSamples.map(([yawDeg,pitchDeg])=>({
+  yaw_deg:yawDeg,pitch_deg:pitchDeg,target_x:targetX,target_y:targetY
+ })));
+ if(run.targetIndex+1<calibrationTargets.length){run.targetIndex++;showGazeTarget(run,calibrationTargets,"Calibration")}
+ else finishGazeCalibration();
+}
+function finishGazeValidation(){
+ const run=gazeValidationRun;gazeValidationRun=null;
+ const errors=[...run.errors].sort((a,b)=>a-b);
+ const mean=errors.reduce((sum,value)=>sum+value,0)/errors.length;
+ const medianError=median(errors),maximum=errors[errors.length-1];
+ cancelGazeCalibration();
+ $("gazeCalibrationNote").textContent="Held-out check complete";
+ $("gazeCalibrationStatus").textContent=`Held-out mapping error: median ${medianError.toFixed(0)} CSS px, mean ${mean.toFixed(0)} px, worst ${maximum.toFixed(0)} px. Personal check only; not a population accuracy result.`;
+}
+function collectValidationFrame(result){
+ const run=gazeValidationRun;if(!run)return;
+ const angles=collectGazeAngles(result,run,validationSamplesPerTarget,"Validation",validationTargets.length);
+ if(!angles)return;
+ const predicted=predictGazePoint(...angles),[targetX,targetY]=validationTargets[run.targetIndex];
+ if(!predicted){cancelGazeCalibration("Validation failed: gaze mapping returned non-finite coordinates.");return}
+ run.errors.push(Math.hypot((predicted[0]-targetX)*window.innerWidth,(predicted[1]-targetY)*window.innerHeight));
+ if(run.targetIndex+1<validationTargets.length){run.targetIndex++;showGazeTarget(run,validationTargets,"Validation")}
+ else finishGazeValidation();
+}
+function clearGazeCalibration(){
+ cancelGazeCalibration();
+ gazeCalibration=null;gazePointerPoint=null;gazePointerLastTime=0;$("gazePointer").classList.remove("visible");
+ $("clearPointer").disabled=true;$("validatePointer").disabled=true;
+ $("gazeCalibrationStatus").textContent="Calibration cleared from this page. Run the nine-point calibration again to show a pointer.";
+}
+window.addEventListener("resize",()=>{if(gazePointerPoint)setGazePointer(...gazePointerPoint)});
 async function startWebcam(){
- if(!$("tok").value){$("webcamStatus").textContent="Enter a bearer token before starting.";return}
+ if(!$("tok").value&&!bearerToken){$("webcamStatus").textContent="Enter a bearer token before starting.";return}
  if(!["localhost","127.0.0.1","::1"].includes(location.hostname)){$("webcamStatus").textContent="Webcam mode is restricted to a localhost SightLine server.";return}
  $("webcamStatus").textContent="Opening the laptop camera…";
  try{
   const r=await fetch("/v2/webcam/start",{method:"POST",headers:H()}),body=await r.text();
   if(!r.ok)throw new Error(body);
+  const started=JSON.parse(body);
   webcamRunning=true;$("webcamStart").disabled=true;$("webcamStop").disabled=false;
-  $("webcamStatus").textContent="Camera active; face detection starting…";pollWebcamFrame();
+  $("calibratePointer").disabled=!started.gaze_estimation;$("validatePointer").disabled=!started.gaze_estimation||!gazeCalibration;
+  $("webcamStatus").textContent=started.gaze_estimation?"Camera active; experimental gaze direction starting…":"Camera active; face detection only (gaze models not configured).";pollWebcamFrame();
  }catch(e){webcamRunning=false;$("webcamStart").disabled=false;$("webcamStop").disabled=true;$("webcamStatus").textContent="Camera could not start: "+e.message}
 }
 async function stopWebcam(){
  const wasRunning=webcamRunning;webcamRunning=false;
+ if(gazeCalibrationRun||gazeValidationRun)cancelGazeCalibration("Calibration/validation cancelled because the camera stopped.");
  if(webcamTimer){clearTimeout(webcamTimer);webcamTimer=null}
  let stopError=null;
  if(wasRunning){try{const r=await fetch("/v2/webcam/stop",{method:"POST",headers:H()});if(!r.ok)stopError=await r.text()}catch(e){stopError=e.message}}
  if(webcamPreviewUrl){URL.revokeObjectURL(webcamPreviewUrl);webcamPreviewUrl=null}
- webcamLastFrameSeq=null;
+ webcamLastFrameSeq=null;gazePointerPoint=null;
+ $("gazePointer").classList.remove("visible");gazePointerLastTime=0;
  $("webcamPreview").removeAttribute("src");$("webcamOverlay").getContext("2d").clearRect(0,0,$("webcamOverlay").width,$("webcamOverlay").height);
- $("webcamStart").disabled=false;$("webcamStop").disabled=true;$("webcamStatus").textContent=stopError?"Could not stop camera: "+stopError:"Camera is off.";
+ $("webcamStart").disabled=false;$("webcamStop").disabled=true;$("calibratePointer").disabled=true;$("validatePointer").disabled=true;$("webcamStatus").textContent=stopError?"Could not stop camera: "+stopError:"Camera is off.";
 }
 async function pollWebcamFrame(){
  if(!webcamRunning||webcamBusy)return;
@@ -101,22 +260,41 @@ async function pollWebcamFrame(){
  webcamBusy=true;
  try{
   const r=await fetch("/v2/webcam/frame",{headers:H(),cache:"no-store"});
-  if(!r.ok){const detail=await r.text();$("webcamStatus").textContent=`Webcam frame failed (${r.status}): ${detail}`;webcamRunning=false;$("webcamStart").disabled=false;$("webcamStop").disabled=true;return}
+  if(!r.ok){const detail=await r.text();$("webcamStatus").textContent=`Webcam frame failed (${r.status}): ${detail}`;webcamRunning=false;$("webcamStart").disabled=false;$("webcamStop").disabled=true;$("calibratePointer").disabled=true;$("validatePointer").disabled=true;$("gazePointer").classList.remove("visible");if(gazeCalibrationRun||gazeValidationRun)cancelGazeCalibration("Calibration/validation cancelled because camera frames are unavailable.");return}
   const result=await r.json(),canvas=$("webcamOverlay"),ctx=canvas.getContext("2d"),[width,height]=result.frame_size_px;
   if(result.frame_seq!==webcamLastFrameSeq){
    if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height;$("webcamWrap").style.aspectRatio=`${width}/${height}`}
    const bytes=Uint8Array.from(atob(result.preview_jpeg_base64),c=>c.charCodeAt(0)),url=URL.createObjectURL(new Blob([bytes],{type:"image/jpeg"}));
    $("webcamPreview").src=url;if(webcamPreviewUrl)URL.revokeObjectURL(webcamPreviewUrl);webcamPreviewUrl=url;webcamLastFrameSeq=result.frame_seq;
    ctx.clearRect(0,0,width,height);ctx.strokeStyle="#2fbf71";ctx.lineWidth=3;ctx.font="14px system-ui";ctx.fillStyle="#2fbf71";
-   result.faces.forEach(face=>{const [x,y,w,h]=face.box_px,mirroredX=width-x-w;ctx.strokeRect(mirroredX,y,w,h);ctx.fillText("face",mirroredX,y>18?y-5:y+16)});
+   result.faces.forEach(face=>{
+    const [x,y,w,h]=face.box_px,mirroredX=width-x-w;ctx.strokeRect(mirroredX,y,w,h);
+    const gaze=face.gaze_vector_model_xyz,angles=face.gaze_angles_deg;
+    if(face.gaze_status==="estimated"&&Array.isArray(gaze)&&Array.isArray(angles)){
+     const ray=gazeOverlayRay(face,width),dx=ray.tipX-ray.originX,dy=ray.tipY-ray.originY,angle=Math.atan2(dy,dx),head=Math.min(12,Math.hypot(dx,dy)*.3);
+     ctx.strokeStyle="#27c1d9";ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(ray.originX,ray.originY);ctx.lineTo(ray.tipX,ray.tipY);ctx.stroke();
+     ctx.beginPath();ctx.moveTo(ray.tipX,ray.tipY);ctx.lineTo(ray.tipX-head*Math.cos(angle-Math.PI/6),ray.tipY-head*Math.sin(angle-Math.PI/6));ctx.moveTo(ray.tipX,ray.tipY);ctx.lineTo(ray.tipX-head*Math.cos(angle+Math.PI/6),ray.tipY-head*Math.sin(angle+Math.PI/6));ctx.stroke();
+     ctx.fillStyle="#27c1d9";ctx.fillText(`camera gaze ${angles[0].toFixed(0)}° h / ${angles[1].toFixed(0)}° v`,mirroredX,y>18?y-5:y+16);
+    }else{
+     ctx.fillStyle="#2fbf71";ctx.fillText("face",mirroredX,y>18?y-5:y+16);
+    }
+   });
+   updateGazePointer(result);
+   collectCalibrationFrame(result);
+   collectValidationFrame(result);
   }
-  $("webcamStatus").textContent=`${result.faces.length} face(s) · ${result.capture_fps} camera fps · ${result.processing_ms} ms detection`;
- }catch(e){webcamRunning=false;$("webcamStart").disabled=false;$("webcamStop").disabled=true;$("webcamStatus").textContent="Webcam request failed: "+e.message}
+  const gazeCount=result.faces.filter(face=>face.gaze_status==="estimated").length;
+  const gazeStatus=result.gaze_estimation==="openvino_adas_experimental"?`${gazeCount} experimental gaze estimate(s) · `:"face detection only · ";
+  const deviceStatus=result.inference_device?`${result.inference_device} · `:"";
+  const timing=Number.isFinite(result.capture_read_ms)&&Number.isFinite(result.encoding_ms)?` · read ${result.capture_read_ms} ms · JPEG ${result.encoding_ms} ms · loop ${result.loop_ms} ms`:"";
+  $("webcamStatus").textContent=`${deviceStatus}${gazeStatus}${result.capture_fps} processed fps · ${result.processing_ms} ms inference${timing}`;
+  if(gazePointerLastTime&&performance.now()-gazePointerLastTime>600)$("gazePointer").classList.remove("visible");
+ }catch(e){webcamRunning=false;$("webcamStart").disabled=false;$("webcamStop").disabled=true;$("calibratePointer").disabled=true;$("validatePointer").disabled=true;$("gazePointer").classList.remove("visible");if(gazeCalibrationRun||gazeValidationRun)cancelGazeCalibration("Calibration/validation cancelled because camera frames are unavailable.");$("webcamStatus").textContent="Webcam request failed: "+e.message}
  finally{webcamBusy=false;if(webcamRunning)webcamTimer=setTimeout(pollWebcamFrame,Math.max(0,Math.ceil(1000/30-(performance.now()-pollStarted))))}
 }
-window.addEventListener("pagehide",()=>{if(webcamRunning)fetch("/v2/webcam/stop",{method:"POST",headers:H(),keepalive:true})});
-$("conn").onclick=async()=>{try{if(!$("tok").value)throw new Error("enter a bearer token first");await ensureDemoStream();if(ws)ws.close();const p=(location.protocol==="https:"?"wss://":"ws://")+location.host+"/v2/streams/"+encodeURIComponent($("sid").value)+"/gaze";
- ws=new WebSocket(p,["bearer."+$("tok").value]);ws.onopen=()=>$("hud").textContent="connected · synthetic demo";ws.onclose=e=>$("hud").textContent="synthetic demo disconnected · "+e.code;ws.onerror=()=>$("hud").textContent="WebSocket error · check stream and server";ws.onmessage=e=>onFrame(JSON.parse(e.data))}catch(e){$("hud").textContent="Could not connect: "+e.message}};
+window.addEventListener("pagehide",()=>{if(webcamRunning)fetch("/v2/webcam/stop",{method:"POST",headers:H(),keepalive:true});bearerToken="";$("tok").value=""});
+$("conn").onclick=async()=>{try{const token=currentBearerToken();await ensureDemoStream();if(ws)ws.close();const p=(location.protocol==="https:"?"wss://":"ws://")+location.host+"/v2/streams/"+encodeURIComponent($("sid").value)+"/gaze";
+ ws=new WebSocket(p,["bearer."+token]);ws.onopen=()=>$("hud").textContent="connected · synthetic demo";ws.onclose=e=>$("hud").textContent="synthetic demo disconnected · "+e.code;ws.onerror=()=>$("hud").textContent="WebSocket error · check stream and server";ws.onmessage=e=>onFrame(JSON.parse(e.data))}catch(e){$("hud").textContent="Could not connect: "+e.message}};
 const COL={fixation:"#2fbf71",smooth_pursuit:"#27c1d9",saccade:"#6c8cff",blink:"#e0a526",occluded_abstain:"#e5484d",out_of_frame:"#444"};
 function onFrame(f){frames.push(f);if(frames.length>240)frames.shift();$("tier").textContent=f.degradation_level;$("tier").className="pill "+f.degradation_level;
  $("hud").textContent=`SIMULATION · ${f.stream_id} · seq ${f.frame_seq} · ${f.latency_ms} ms · ${f.consent_context.policy_tag}`;$("json").textContent=JSON.stringify(f,null,1);

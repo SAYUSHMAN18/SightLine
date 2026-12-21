@@ -1,4 +1,4 @@
-"""Local, frame-only face detection for the laptop webcam demo."""
+"""Local webcam capture and per-frame perception for the laptop demo."""
 from __future__ import annotations
 
 import base64
@@ -7,6 +7,7 @@ import threading
 from pathlib import Path
 import time
 from collections import deque
+from typing import Protocol
 
 import cv2
 import numpy as np
@@ -16,7 +17,20 @@ class WebcamUnavailable(RuntimeError):
     pass
 
 
+class WebcamProcessor(Protocol):
+    gaze_enabled: bool
+    mode: str
+    gaze_estimation: str
+
+    def prepare(self) -> None: ...
+    def detect(self, frame_bgr: np.ndarray) -> list[dict]: ...
+
+
 class WebcamFaceDetector:
+    gaze_enabled = False
+    mode = "face_presence_only"
+    gaze_estimation = "not_available_without_gaze_models"
+
     def __init__(self) -> None:
         cascade_path = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
         if not cascade_path.is_file():
@@ -27,6 +41,9 @@ class WebcamFaceDetector:
         if self._cascade.empty():
             raise RuntimeError(f"Could not load OpenCV face cascade: {cascade_path}")
         self._lock = threading.Lock()
+
+    def prepare(self) -> None:
+        return
 
     def detect(self, frame_bgr: np.ndarray) -> list[dict]:
         if frame_bgr.ndim != 3 or frame_bgr.shape[2] != 3:
@@ -74,7 +91,7 @@ class WebcamFaceDetector:
 class LocalWebcam:
     def __init__(
         self,
-        detector: WebcamFaceDetector,
+        detector: WebcamProcessor,
         device_index: int = 0,
         idle_timeout_s: float = 5.0,
     ) -> None:
@@ -102,10 +119,30 @@ class LocalWebcam:
         with self._lock:
             return self._last_error
 
+    @property
+    def mode(self) -> str:
+        return self._detector.mode
+
+    @property
+    def gaze_enabled(self) -> bool:
+        return self._detector.gaze_enabled
+
+    @property
+    def model_name(self) -> str | None:
+        return getattr(self._detector, "model_name", None)
+
+    @property
+    def inference_device(self) -> str | None:
+        return getattr(self._detector, "device", None)
+
     def start(self) -> bool:
         with self._lock:
             if self._running:
                 return False
+            try:
+                self._detector.prepare()
+            except Exception as exc:
+                raise WebcamUnavailable(f"Webcam inference could not initialize: {exc}") from exc
             backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
             capture = cv2.VideoCapture(self._device_index, backend)
             if not capture.isOpened():
@@ -115,6 +152,7 @@ class LocalWebcam:
                 )
             capture.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
             capture.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+            capture.set(cv2.CAP_PROP_FPS, 30)
             capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             self._stop.clear()
             self._first_frame.clear()
@@ -173,10 +211,13 @@ class LocalWebcam:
     def _capture_loop(self, capture: cv2.VideoCapture) -> None:
         try:
             while not self._stop.is_set():
+                loop_started = time.perf_counter()
                 with self._lock:
                     if time.monotonic() - self._last_request > self._idle_timeout_s:
                         break
+                read_started = time.perf_counter()
                 ok, frame = capture.read()
+                capture_read_ms = round((time.perf_counter() - read_started) * 1000, 2)
                 if not ok:
                     with self._lock:
                         self._last_error = "Could not read a frame from the webcam"
@@ -194,9 +235,11 @@ class LocalWebcam:
                 started = time.perf_counter()
                 faces = self._detector.detect(frame)
                 processing_ms = round((time.perf_counter() - started) * 1000, 2)
+                encode_started = time.perf_counter()
                 encoded_ok, encoded = cv2.imencode(
                     ".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 72]
                 )
+                encoding_ms = round((time.perf_counter() - encode_started) * 1000, 2)
                 if not encoded_ok:
                     with self._lock:
                         self._last_error = "Could not encode the webcam preview frame"
@@ -215,16 +258,20 @@ class LocalWebcam:
                         "frame_seq": self._sequence,
                         "capture_fps": round(fps, 1),
                         "processing_ms": processing_ms,
+                        "capture_read_ms": capture_read_ms,
+                        "encoding_ms": encoding_ms,
+                        "loop_ms": round((time.perf_counter() - loop_started) * 1000, 2),
                         "frame_size_px": [width, height],
-                        "mode": "face_presence_only",
-                        "gaze_estimation": "not_available_without_gaze_models",
+                        "mode": self._detector.mode,
+                        "gaze_estimation": self._detector.gaze_estimation,
+                        "inference_device": getattr(self._detector, "device", None),
                         "faces": faces,
                         "preview_jpeg_base64": base64.b64encode(encoded).decode("ascii"),
                     }
                 self._first_frame.set()
-        except cv2.error as exc:
+        except Exception as exc:
             with self._lock:
-                self._last_error = f"OpenCV webcam processing failed: {exc}"
+                self._last_error = f"Webcam processing failed: {exc}"
         finally:
             capture.release()
             with self._lock:

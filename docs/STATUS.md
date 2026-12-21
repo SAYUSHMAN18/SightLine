@@ -1,19 +1,18 @@
 # SightLine v2.0 — build status vs PRD SL-PRD-2026-002
 
-Build date: Dec 21, 2026 (kickoff day, W1). Environment: CPU-only sandbox, no GPU, no DeepStream/TensorRT, no model weights
-(network allow-list excludes HuggingFace). Everything below marked ✅ is *tested on CPU*; nothing was run on a GPU.
+Build date: Dec 21, 2026 (kickoff day, W1). Environment: Windows workstation with OpenVINO CPU/GPU, no DeepStream/TensorRT. Local webcam gaze was smoke-tested on synthetic images only, not validated on labeled real-person data.
 
 Legend: ✅ built + tested · 🟡 built, only partly verifiable here · 📐 scaffold/spec only · ⛔ blocked (needs GPU/weights/data/people)
 
 ## FR traceability
 | FR | Req | Status | Where / note |
 |---|---|---|---|
-| FR-01 | Multi-source ingest, NVDEC zero-copy | 🟡 | Local server captures laptop webcam frames in RAM and serves an authenticated live preview (capped 640×480); face detection only, DeepStream/NVDEC ingest remains unrun |
+| FR-01 | Multi-source ingest, NVDEC zero-copy | 🟡 | Local server captures laptop webcam frames in RAM and serves an authenticated live preview (capped 640×480); optional experimental OpenVINO gaze-direction estimate; DeepStream/NVDEC ingest remains unrun |
 | FR-02 | ChArUco/PnP calibration, <0.5 px gate | 🟡 | `core/calibration.py` (intrinsics, PnP, gate) ✅; server hard-gates `start` ✅; board-capture UI + aruco detection untested |
 | FR-03 | Apache-2.0 person/head detector | ⛔ | no RF-DETR/D-FINE weights; SBOM gate ✅ |
 | FR-04 | Ephemeral within-session ReID | 🟡 | `perception/tracker.py` (Kalman-lite + Hungarian + depth continuity, RAM-only ids, reset per session) ✅ incl. full-overlap crossover test; crowded multi-person scenes and the real 4-person HOTA suite untested; nvtracker ⛔ |
-| FR-05 | Eye-crop & EAR | 🟡 | EAR from 68 face landmarks, head pose via PnP, blur score ✅ (`perception/glue.py`); periocular landmark/iris model ⛔; the ≤2.5 px anchor-error criterion untested |
-| FR-06 | 3D eye vector on S² | 🟡 | S² maths ✅ (`core/geometry.py`); L2CS/CapStARE ⛔ |
+| FR-05 | Eye-crop & EAR | 🟡 | EAR from 68 face landmarks, head pose via PnP, blur score ✅ (`perception/glue.py`); local OpenVINO webcam path adds 35-point landmarks and eye crops; blink/EAR integration and the ≤2.5 px anchor-error criterion remain unvalidated |
+| FR-06 | 3D eye vector on S² | 🟡 | S² maths ✅ (`core/geometry.py`); local webcam path returns experimental camera-relative gaze vector/angles and supports a per-page nine-point mapping to a visual-only dashboard pointer; no real-data accuracy validation; L2CS/CapStARE ⛔ |
 | FR-07 | Gaze-LLE heatmap | ⛔ | fusion consumes heatmaps ✅ |
 | FR-08 | Metric depth unprojection | 🟡 | robust depth sampling + 2D→3D lift with [0.3, 15] m clamp ✅; Depth-Anything-V2-**Small** weights ⛔ |
 | FR-09 | Cone-gated DWPose 18 zones | 🟡 | capsule builder from 133 kp ✅, cone gating wired into the backend (−55% pose calls in sim) ✅; DWPose weights/latency ⛔ |
@@ -31,7 +30,7 @@ Legend: ✅ built + tested · 🟡 built, only partly verifiable here · 📐 sc
 | FR-21 | 365-day hash-chained audit | ✅ | + offline CLI; tail-truncation needs off-box checkpoint |
 | FR-22 | Consent gate + 5-screen UI | 🟡 | consent gate ✅; dashboard is Canvas2D (no WebGPU SDK), no bystander blur, no Playwright E2E |
 
-Not built: model adapters, TensorRT engine builds, WebGPU SDK, bystander-face-blur, batch **video** decode (refused with 501 rather than
+Not built: production model adapters integrated with `ModelBackend`, TensorRT engine builds, WebGPU SDK, bystander-face-blur, batch **video** decode (refused with 501 rather than
 risk writing temp files), Playwright tests, fairness/COGS work (Phase 4), mTLS/SSO.
 
 ## Phase 1 addition (Dec 21): model-integration layer
@@ -54,6 +53,9 @@ Known gaps: the simulator has no occlusion and idealised depth, so these numbers
 still fooled when a person is fully occluded by another; head pose uses a generic face model (±5° expected); first frames (no gaze
 history) parse everyone; real eye-vector/landmark models must output the contract in `EyeOut` (ray in OpenCV RDF, 68 landmarks, eye centre px).
 
+## Local webcam gaze demo
+An optional four-model Intel Open Model Zoo/OpenVINO path (face detection, 35-point landmarks, head pose, gaze vector) is downloaded with pinned official hashes and checked against the local weight allow-list. It runs locally on the largest detected face, abstains when eye crops are invalid, and reports experimental camera-relative direction. The dashboard collects nine unique estimates at each of nine screen targets, fits a per-page quadratic mapping, and renders a smoothed visual pointer; calibration is not persisted and the pointer never controls the OS cursor. A separate five-target held-out check reports median, mean, and worst page-pixel mapping error for that user's session; it is not a standardized or population accuracy result. The nine-point flow completed in a live browser session and displayed the pointer, but this is a functional check, not an accuracy result. Camera-read, inference, JPEG-encoding, and total-loop timings are exposed independently. GPU smoke test on five synthetic 640×480 images: median 55 ms, p95 90 ms (~18 processed FPS); model compilation took about 11 seconds on this workstation. A prior live webcam check returned estimates on all 8 sampled frames at about 10 processed FPS, with 59–77 ms inference times. A subsequent 20-unique-frame GPU sample measured median 11.8 capture FPS (range 7.6–13.7), median 67.8 ms inference (49.2–143.8), and median 78.0 ms total loop (55.3–154.8); a brief five-frame sample was faster but not representative. These measurements do not establish production performance or real-world gaze accuracy. The webcam path is not integrated with `ModelBackend` or attention-zone/heatmap analytics; synthetic streams and batches remain separate.
+
 ## PRD issues found while building (need an owner decision)
 1. **FR-14 vs Eq 7.5/Fig 6**: FR-14 demands the cone *strictly* widen L0→L4, but m_tier is 1.00 for both L0 and L1. Implemented L1 = 1.05.
 2. **"Head-Hit Precision ≥ 88%" is undefined** (what is TP/FP, which zones, which frames). Harness uses precision over Z01/Z02 predictions; confirm.
@@ -65,5 +67,4 @@ history) parse everyone; real eye-vector/landmark models must output the contrac
 8. Several model licences/lineages (CapStARE, L2CS weights, Gaze-LLE checkpoints) are "audit required" — release SBOM gate fails until cleared (by design).
 
 ## Next steps (Phase 1, W1–W4)
-Pin & vet weights → fill `weights_manifest.json`; implement model adapters behind `PerceptionBackend`; get a GPU box; nightly eval on
-GazeFollow/VAT/ETH-XGaze/Gaze360; collect first Tier-3 data; wire DeepStream probe; nvcc-build kernel + diff vs CPU reference.
+Validate the local gaze estimate on licensed, labeled real-person data; add calibration and evaluate accuracy/fairness; integrate only approved outputs with `ModelBackend`; get a production GPU box; run nightly evaluation on approved datasets; collect first Tier-3 data; wire DeepStream probe; nvcc-build kernel + diff vs CPU reference.
