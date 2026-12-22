@@ -13,7 +13,9 @@ EXTS = {".py", ".cu", ".cuh", ".js", ".html", ".json", ".txt", ".yml", ".yaml"}
 def scan(root: str) -> list[tuple[str, int, str]]:
     hits = []
     for p in Path(root).rglob("*"):
-        if p.suffix not in EXTS or p.name in SKIP or "node_modules" in p.parts or "tests" in p.parts or ".pytest_cache" in p.parts:
+        if set(p.parts) & {".git", ".venv", "venv", "node_modules", "tests", ".pytest_cache"}:
+            continue
+        if p.suffix not in EXTS or p.name in SKIP:
             continue
         for i, line in enumerate(p.read_text(errors="ignore").splitlines(), 1):
             if "redline-ok" in line:

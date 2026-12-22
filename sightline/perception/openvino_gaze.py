@@ -1,8 +1,10 @@
 """Local gaze direction inference using pinned Open Model Zoo models."""
+
 from __future__ import annotations
 
 import math
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +13,6 @@ import numpy as np
 
 from .weights import WeightsRejected, verify_weight
 
-
 MODEL_SPECS = {
     "face": ("face-detection-retail-0004", "data", "detection_out"),
     "landmarks": ("facial-landmarks-35-adas-0002", "data", "align_fc3"),
@@ -19,9 +20,7 @@ MODEL_SPECS = {
     "gaze": ("gaze-estimation-adas-0002", None, "gaze_vector"),
 }
 MODEL_FILES = tuple(
-    (model_name, extension)
-    for model_name, _, _ in MODEL_SPECS.values()
-    for extension in ("xml", "bin")
+    (model_name, extension) for model_name, _, _ in MODEL_SPECS.values() for extension in ("xml", "bin")
 )
 
 
@@ -68,11 +67,16 @@ class OpenVINOGazeEstimator:
     def __init__(self, model_dir: str | Path | None = None, device: str | None = None) -> None:
         self.model_dir = Path(model_dir or default_model_dir()).expanduser().resolve()
         self.requested_device = device or os.environ.get("SIGHTLINE_OPENVINO_DEVICE")
+        self._lock = threading.RLock()
         self.device: str | None = None
         self.device_fallback_reason: str | None = None
         self._compiled: dict[str, tuple[Any, Any, dict[str, Any], dict[str, Any]]] = {}
 
     def prepare(self) -> None:
+        with self._lock:
+            self._prepare()
+
+    def _prepare(self) -> None:
         if self._compiled:
             return
         if not model_assets_available(self.model_dir):
@@ -109,8 +113,10 @@ class OpenVINOGazeEstimator:
         except Exception as exc:
             raise OpenVINOGazeError(f"Could not load OpenVINO gaze models: {exc}") from exc
 
-    def _compile(self, core: Any, device: str) -> dict[str, tuple[Any, Any, dict[str, Any], dict[str, Any]]]:
-        cache_dir = self.model_dir / ".cache" / device.lower()
+    def _compile(
+        self, core: Any, device: str
+    ) -> dict[str, tuple[Any, Any, dict[str, Any], dict[str, Any]]]:
+        cache_dir = Path(os.getenv("SIGHTLINE_MODEL_CACHE", self.model_dir / ".cache")) / device.lower()
         cache_dir.mkdir(parents=True, exist_ok=True)
         core.set_property(device, {"CACHE_DIR": str(cache_dir), "PERFORMANCE_HINT": "LATENCY"})
         compiled: dict[str, tuple[Any, Any, dict[str, Any], dict[str, Any]]] = {}
@@ -159,7 +165,9 @@ class OpenVINOGazeEstimator:
         return [x0, y0, x1 - x0, y1 - y0]
 
     @staticmethod
-    def _eye_crop(frame: np.ndarray, first: np.ndarray, second: np.ndarray, roll_deg: float) -> tuple[np.ndarray, list[int]] | None:
+    def _eye_crop(
+        frame: np.ndarray, first: np.ndarray, second: np.ndarray, roll_deg: float
+    ) -> tuple[np.ndarray, list[int]] | None:
         eye_size = int(round(1.8 * float(np.linalg.norm(first - second))))
         if eye_size < 8:
             return None
@@ -176,6 +184,11 @@ class OpenVINOGazeEstimator:
         return crop, [x0, y0, eye_size, eye_size]
 
     def detect(self, frame_bgr: np.ndarray) -> list[dict]:
+        # InferRequest buffers belong to this instance. Serialize the whole prediction.
+        with self._lock:
+            return self._detect(frame_bgr)
+
+    def _detect(self, frame_bgr: np.ndarray) -> list[dict]:
         if frame_bgr.ndim != 3 or frame_bgr.shape[2] != 3:
             raise ValueError("webcam frame must be a three-channel BGR image")
         self.prepare()
@@ -184,34 +197,39 @@ class OpenVINOGazeEstimator:
         detection = self._infer("face", {"data": self._image_tensor(frame_bgr, (300, 300))})[
             "detection_out"
         ].reshape(-1, 7)
-        rows = [row for row in detection if row[0] >= 0 and row[2] >= 0.5]
+        rows = [row for row in detection if np.isfinite(row).all() and row[0] >= 0 and row[2] >= 0.5]
         if not rows:
             return []
-        row = max(rows, key=lambda candidate: float(candidate[2]))
-        box = self._face_box(row, width, height)
-        if box is None:
+        boxes = [(row, self._face_box(row, width, height)) for row in rows]
+        valid = [(row, box) for row, box in boxes if box is not None]
+        if len(valid) > 1:
+            # Do not switch subjects during personal calibration.
+            return [{"box_px": box, "gaze_status": "multiple_faces"} for _, box in valid[:12]]
+        if not valid:
             return []
+        row, box = valid[0]
         x, y, box_width, box_height = box
-        face_crop = frame_bgr[y:y + box_height, x:x + box_width]
+        face_crop = frame_bgr[y : y + box_height, x : x + box_width]
         if face_crop.size == 0:
             return []
 
         face_tensor = self._image_tensor(face_crop, (60, 60))
-        landmarks = self._infer(
-            "landmarks", {"data": face_tensor}
-        )["align_fc3"].reshape(35, 2)
+        landmarks = self._infer("landmarks", {"data": face_tensor})["align_fc3"].reshape(35, 2)
         landmarks[:, 0] = landmarks[:, 0] * box_width + x
         landmarks[:, 1] = landmarks[:, 1] * box_height + y
 
-        pose_outputs = self._infer(
-            "head_pose", {"data": face_tensor}
+        pose_outputs = self._infer("head_pose", {"data": face_tensor})
+        pose = np.asarray(
+            [
+                float(pose_outputs["angle_y_fc"].reshape(-1)[0]),
+                float(pose_outputs["angle_p_fc"].reshape(-1)[0]),
+                float(pose_outputs["angle_r_fc"].reshape(-1)[0]),
+            ],
+            dtype=np.float32,
         )
-        pose = np.asarray([
-            float(pose_outputs["angle_y_fc"].reshape(-1)[0]),
-            float(pose_outputs["angle_p_fc"].reshape(-1)[0]),
-            float(pose_outputs["angle_r_fc"].reshape(-1)[0]),
-        ], dtype=np.float32)
 
+        if not np.isfinite(landmarks).all() or not np.isfinite(pose).all():
+            return [{"box_px": box, "gaze_status": "invalid_model_output"}]
         left = self._eye_crop(frame_bgr, landmarks[0], landmarks[1], float(pose[2]))
         right = self._eye_crop(frame_bgr, landmarks[2], landmarks[3], float(pose[2]))
         result = {

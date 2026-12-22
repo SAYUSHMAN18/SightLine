@@ -1,0 +1,25 @@
+services:
+  sightline:
+    build: .
+    restart: unless-stopped
+    init: true
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      SIGHTLINE_BEHIND_TLS_PROXY: "1"
+      SIGHTLINE_JWT_SECRET: ${SIGHTLINE_JWT_SECRET:?Set SIGHTLINE_JWT_SECRET}
+      SIGHTLINE_WEBHOOK_SECRET: ${SIGHTLINE_WEBHOOK_SECRET:?Set SIGHTLINE_WEBHOOK_SECRET}
+      SIGHTLINE_WEBHOOK_HOSTS: ${SIGHTLINE_WEBHOOK_HOSTS:-}
+      SIGHTLINE_ENABLE_LIVE: ${SIGHTLINE_ENABLE_LIVE:-0}
+      SIGHTLINE_OPENVINO_MODEL_DIR: ${SIGHTLINE_CONTAINER_MODELS:-}
+      SIGHTLINE_OPENVINO_DEVICE: CPU
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    volumes:
+      - audit:/var/lib/sightline
+      - ./models/openvino:/models:ro
+volumes:
+  audit:

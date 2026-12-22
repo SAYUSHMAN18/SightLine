@@ -30,6 +30,8 @@ def verify_weight(name: str, path: str | Path, manifest_path: str | Path = MANIF
         raise WeightsRejected(f"{name!r}: no pinned SHA-256 in manifest (run scripts/pin_weights.py after legal review)")
     if require_cleared and ent.get("audit_required") and not ent.get("audit_cleared"):
         raise WeightsRejected(f"{name!r}: licence/lineage audit not cleared")
+    if require_cleared and ent.get("license") not in {"MIT","Apache-2.0"}:
+        raise WeightsRejected(f"{name!r}: weight licence not approved")
     got = sha256_file(path)
     if got != ent["sha256"]:
         raise WeightsRejected(f"{name!r}: hash mismatch (got {got[:12]}..., pinned {ent['sha256'][:12]}...)")

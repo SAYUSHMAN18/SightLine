@@ -1,7 +1,8 @@
-# DeepStream 9.2 pipeline wiring (PRD Sec 6) — SCAFFOLD, UNTESTED
+# DeepStream integration status
 
-No Jetson / dGPU / DeepStream SDK / model weights were available while building this. Nothing in this folder has been run.
-It documents the intended element graph and the seam to the tested Python core (`sightline.pipeline.engine`).
+The graph below is a design for the NVIDIA target. The local Windows scene implementation uses CPU inference. The RF-DETR box decoder has a standalone C++ test. The DeepStream parser, engines and device kernel still require an SDK build and validation.
+
+In a matching NVIDIA development image with Python 3.12, g++, nvcc and trtexec, run `bash scripts/build_nvidia.sh /path/to/scene-models /opt/sightline`. This checks the input hashes, builds the parser and kernel library and requests FP16 RF-DETR and DWPose engines. Build on the deployment architecture. Compare box order, confidence, colors, keypoints and kernel outputs against the CPU implementations before integration. The script does not create a runnable video application. The other engines, probe and stream lifecycle still need implementation.
 
 ```
 nvurisrcbin -> nvv4l2decoder (NVDEC, NVMM) -> nvvideoconvert (undistort: custom CUDA/NPP, cached K,D)

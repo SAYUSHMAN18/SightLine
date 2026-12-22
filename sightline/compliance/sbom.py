@@ -49,6 +49,8 @@ def check_weights(weights: list[dict], release: bool) -> list[Finding]:
         sha = w.get("sha256", "")
         if _bad_license(w.get("license", "")) or w.get("nc", False):
             out.append(Finding("BLOCK", n, f"non-commercial / copyleft weight lineage ({w.get('license')})"))
+        if release and w.get("license") not in {"MIT","Apache-2.0"}:
+            out.append(Finding("BLOCK",n,"missing or unapproved weight licence"))
         if "depth" in n.lower() and "anything" in n.lower():
             m = re.search(r"(small|base|large|giant|vits|vitb|vitl|vitg)", n.lower())
             variant = m.group(1) if m else ""
@@ -65,7 +67,8 @@ def to_cyclonedx(packages: list[dict], weights: list[dict]) -> dict:
     comps = [{"type": "library", "name": p["name"], "version": p.get("version", ""),
               "licenses": [{"license": {"name": p.get("license", "UNKNOWN")}}]} for p in packages]
     comps += [{"type": "machine-learning-model", "name": w["name"], "licenses": [{"license": {"name": w.get("license", "UNKNOWN")}}],
-               "hashes": [{"alg": "SHA-256", "content": w.get("sha256", "")}]} for w in weights]
+               **({"hashes": [{"alg": "SHA-256", "content": w["sha256"]}]}
+                  if re.fullmatch(r"[0-9a-f]{64}", w.get("sha256", "")) else {})} for w in weights]
     return {"bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1, "components": comps}
 
 

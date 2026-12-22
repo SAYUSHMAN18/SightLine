@@ -302,7 +302,8 @@ def test_webcam_start_frame_and_stop(client):
     client.app_ctx["state"]["webcam"] = webcam
     assert client.get("/v2/webcam/frame", headers=READER()).status_code == 409
     assert client.post("/v2/webcam/start", headers=ADMIN()).json()["state"] == "running"
-    response = client.get("/v2/webcam/frame", headers=READER())
+    assert client.get("/v2/webcam/frame", headers=READER()).status_code == 403
+    response = client.get("/v2/webcam/frame", headers=ADMIN())
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
     result = response.json()

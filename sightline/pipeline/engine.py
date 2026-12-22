@@ -81,6 +81,14 @@ class SightLinePipeline:
         else:
             depth = obs.depth_map; self._cache_depth = depth if depth is not None else self._cache_depth
 
+        # Evict sessions that have already left the backend's lost-track grace window.
+        present={subject.person_id for subject in obs.subjects}
+        for cache in (self._filters,self._fsms,self._prev_hit,self._cache_heat):
+            for missing in cache.keys()-present:
+                del cache[missing]
+        for key in tuple(self._cap_prev):
+            if key[0] not in present and not any(c.person_id==key[0] for c in obs.capsules):
+                del self._cap_prev[key]
         subjects_out, bodies_parsed = [], 0
         for s in obs.subjects:
             filt = self._filters.setdefault(s.person_id, SphericalOneEuroFilter())

@@ -9,3 +9,14 @@ docs
 cuda
 deepstream
 .github
+models
+.env*
+*.blob
+*.engine
+*.plan
+node_modules
+*.log
+*.key
+*.pem
+*.pfx
+*.p12

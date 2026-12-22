@@ -15,6 +15,8 @@ def sample_depth(depth: np.ndarray, uv: np.ndarray, image_wh: tuple[int, int], w
     """Robust metric depth at pixel uv from a (h,w) map covering the whole image: median over a (2win+1)^2 window,
     ignoring non-finite / non-positive cells. Returns nan if nothing valid."""
     h, w = depth.shape
+    if not np.isfinite(uv).all() or not (0<=uv[0]<image_wh[0] and 0<=uv[1]<image_wh[1]):
+        return float("nan")
     x = int(round(uv[0] / image_wh[0] * w - 0.5)); y = int(round(uv[1] / image_wh[1] * h - 0.5))
     patch = depth[max(y - win, 0): y + win + 1, max(x - win, 0): x + win + 1].ravel()
     patch = patch[np.isfinite(patch) & (patch > 0)]

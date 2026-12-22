@@ -1,26 +1,100 @@
-# SightLine v2.0 — reference build (Phase 1–3 software core, local webcam gaze demo)
+# SightLine 2.2.1
 
-Reference prototype for `SL-PRD-2026-002`. The geometry and event pipeline are exercised with synthetic scenes. An optional local OpenVINO model bundle can estimate experimental camera-relative gaze direction from the laptop webcam; it is not calibrated or validated for attention analytics. Stream and batch outputs remain synthetic. See **docs/STATUS.md** for capability gaps.
+**Local evaluation only.** Five of the seven requested scene components run on CPU. Intel OpenVINO ADAS provides eye direction. L2CS-Net and CapStARE have no approved trained weights in this build. Production scene startup fails until the required reviews pass. See [verification and outstanding requirements](docs/STATUS.md).
 
+## Run the installed scene workspace on this Windows PC
+
+1. Double-click **Start SightLine Scene.cmd**. It uses the separate Python environment and model bundle at `D:\SightLine-2.2`. Allow a few minutes for the first startup. Keep the console open.
+2. After startup, open [the local scene workspace](http://127.0.0.1:8010). Copy only the one-hour token from the console into **Bearer token** and choose **Connect**. The server listens on loopback.
+3. In **Live view**, select **Scene · depth & gaze target** under **Analysis mode**. Use only footage of consenting adults. Confirm permission, then choose **Open video** or **Start camera**. Wait several seconds for each result. A missing target means the system could not provide an in-frame estimate. The JSON export holds up to 500 recent scene samples.
+4. For lens calibration, choose **3D scene · calibrate camera** and download the board. Print it flat without stretching, ideally with 30 mm squares. Keep camera settings fixed. Show at least 12 inner corners in each of eight or more positions, varying tilt, distance and placement. After the fit passes the 0.5 pixel threshold the same session starts 3D analysis. Stopping discards the calibration.
+5. Choose **Stop session** to release capture and Ctrl+C to end the server. Keep exported data and audit files private. Run `"Start SightLine Scene.cmd" --check` from Command Prompt to check the installed networks offline with generated input.
+
+## Rebuild the scene environment
+
+The archive includes the Intel assets. The five scene checkpoints and Python runtime live outside the archive. On a fresh Windows machine use an empty, writable directory on a drive with several GB available. The following PowerShell commands assume Python 3.12 and internet access. Review [third-party terms](THIRD_PARTY.md) before downloading. Use a fresh shell for the basic launcher.
+
+```powershell
+$env:SIGHTLINE_HOME = "D:\SightLine-2.2"
+py -3.12 -m venv "$env:SIGHTLINE_HOME\runtime"
+$python = "$env:SIGHTLINE_HOME\runtime\Scripts\python.exe"
+& $python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.8.0+cpu torchvision==0.23.0+cpu
+& $python -m pip install -r requirements-scene.txt
+& $python -m pip check
+& $python -m scripts.fetch_scene_models "$env:SIGHTLINE_HOME\models"
+& ".\Start SightLine Scene.cmd" --check
+& ".\Start SightLine Scene.cmd"
 ```
-pip install -r requirements-dev.txt
+
+On a source checkout that excludes model files, run `python -m scripts.download_gaze_models` in the project environment first. For offline verification add `--offline` to the scene fetch command. Startup also checks the hashes.
+
+## Run the lightweight direction workspace on Windows
+
+1. Extract the project to a writable directory. Double-click **Start SightLine.cmd**. It checks for a project virtual environment and uses Python 3.12 to create one if needed. The first package installation requires access to a Python package index.
+2. Wait for “Application startup complete” and open [SightLine on this computer](http://127.0.0.1:8000). Copy only the one-hour token printed in the terminal, paste it into **Bearer token**, and click **Connect**. Keep the terminal open.
+3. In **Live view**, confirm permission, then choose **Start camera** or **Open video**. Use a supported video format such as WebM. For the webcam, allow camera access in the browser. The browser sends frames to the displayed server. On localhost, processing stays on this computer. Remote deployments send frames over the network.
+4. Use **Stop session** to end capture. The same happens when the tab becomes hidden or you leave Live view. Disconnect to clear results from the page. Stop the local server with Ctrl+C.
+
+The supplied project includes all eight verified FP16 model files. The Git ignore list excludes weights. On a fresh checkout, run the following from the project root with a Python 3.12 virtual environment activated.
+
+```sh
+python -m pip install -r requirements-dev.txt
+python -m scripts.download_gaze_models
+python -m scripts.serve
+```
+
+A missing bundle enables face presence only in development. Incomplete bundles and failed checksums stop model loading. Set SIGHTLINE_OPENVINO_DEVICE to CPU if the GPU driver has trouble. Automatic selection attempts the GPU first and falls back to CPU. Model compilation can slow the first startup. The default cache lives in models/openvino/.cache.
+
+## Camera check
+
+Connect, choose **Face & direction**, confirm permission and select **15 s check**. Allow the browser to use the camera. The test stops on its own after 15 seconds of camera access, including connection time. **Stop** and **Stop session** end it earlier. Hiding the tab also cancels pending requests.
+
+**Results** counts replies received before the browser stopped. The server may finish a frame that was still processing when capture stopped. The live rate uses up to 24 recent results. The summary uses the mean rate between the first and last result and reports the 95th percentile of server processing times over the last 1,000 frames at most. Missing estimates stay blank. A high detection count does not measure where someone is actually looking. Disconnect to clear the summary. Scene mode shows a small live camera preview beside the last analyzed frame while the next result is pending.
+
+## Workflows
+
+- **Face & direction** shows source frames, detected boxes, direction and processing time. Keep one face visible. The model abstains when multiple valid face boxes are detected. It cannot determine age or verify consent. The CSV contains up to the most recent 10,000 samples and leaves missing angles blank. Video playback is sampled at inference speed. Frames can be skipped. No server-side MP4 upload is required.
+- **Pointer calibration** uses nine targets and a separate five-target validation. Look at each dot until it advances. Press Escape to cancel. Repeat after moving the camera or resizing the window. This personal mapping is visual only. The validation error in CSS pixels describes this session.
+- **Simulator** creates a development stream, submits demo intrinsics and checks the calibration and consent gates before running. Use a new stream ID for changed consent settings. An admin can register a test reference in Privacy for the ID entered on the Simulator tab. Revocation or expiry stops the associated simulation. These references are for testing only.
+- **Timeline** shows the last 240 simulated frames and exports per-zone fixation counts. Simulator batch export is synthetic JSON. Live results never enter simulated zone totals.
+- **Privacy** shows storage settings and an admin-only audit verifier and export. The log contains actor IDs, actions, timestamps and digests. Keep exports private. The webhook rotation action changes the process key until restart.
+- **System** reports live frame totals, recent processing latency, active streams, dropped telemetry frames and webhook failures. Server processing time excludes browser rendering and network latency.
+
+## Before deployment
+
+Read [the deployment guide](docs/DEPLOYMENT.md) and [release status](docs/STATUS.md). Production mode disables simulator execution, server webcam access, generated admin credentials and browser inference by default. The live path requires explicit activation. Readiness describes the configured service only.
+
+## Verify changes
+
+```sh
 python -m pytest -q
-python -m sightline.eval.harness            # synthetic-plumbing gates (real gates need GPU+data)
-python -m sightline.compliance.redlines .   # PRD red-line guard
-python -m sightline.compliance.sbom sightline/compliance/weights_manifest.json [--release]
-./scripts/check_cuda_syntax.sh
-python -m scripts.serve                     # dev API + dashboard on :8000, prints an admin JWT
-python -m sightline.privacy.audit audit.jsonl   # offline audit-chain verifier
+python -m pip check
+python -m sightline.compliance.redlines .
+python -m sightline.compliance.sbom sightline/compliance/weights_manifest.json
+python -m sightline.eval.harness
+bash scripts/check_cuda_syntax.sh
 ```
-Layout: `sightline/core` (math, FSM, governor, calibration) · `pipeline` (engine, synthetic scenes) · `perception` (tracker, glue, ModelBackend, weight allow-list) · `api` (WS/REST, schema) ·
-`privacy` (audit, consent, webhooks) · `compliance` (SBOM, red lines) · `eval` · `dashboard` · `cuda` · `deepstream` (unrun scaffold).
 
-## Local and container startup
+Set SIGHTLINE_TEST_SCENE_DIR to the downloaded model directory to include its integrity checks. Set SIGHTLINE_TEST_TLS to a directory with disposable ca.pem, server.pem, server.key, client.pem and client.key files for loopback transport tests. The server certificate must cover 127.0.0.1.
 
-For laptop development, run `python -m scripts.download_gaze_models` once to download the hash-verified Intel Open Model Zoo model bundle, then `python -m scripts.serve`. The server auto-detects the bundle, generates ephemeral secrets, and prints a one-hour admin token for local use. Do not use this mode for deployments. OpenVINO selects GPU when available and falls back to CPU if automatic GPU initialization fails; set `SIGHTLINE_OPENVINO_DEVICE=GPU` or `CPU` to choose explicitly. Compiled models are cached under `models/openvino/.cache`.
+The browser test uses a generated clip and Chromium’s fake camera. Set SIGHTLINE_SCENE_DIR to the installed models to include scene and board flows in this test. Use Node 24 with Playwright installed and the Python environment activated.
 
-The dashboard's **Start webcam** control asks the local SightLine Python server to open camera device 0 with OpenCV; browser camera permissions are not used. The dashboard is restricted to localhost and polls the authenticated server for a live preview. Captured frames and previews stay in memory and are not recorded; camera start/stop events are audited. Capture stops when you click **Stop webcam**, close the page, shut down the server, or leave preview polling idle for five seconds. With the verified model bundle, webcam mode estimates gaze direction for the largest detected face and shows head-pose/gaze overlays. The optional **Calibrate page pointer (9 points)** flow gathers nine unique gaze estimates at each target, fits a personal quadratic mapping, and draws a smoothed visual pointer inside the dashboard. A separate **Validate mapping (5 held-out points)** flow reports median, mean, and worst page-pixel mapping error from targets excluded from the fit. This is a personal in-session check, not a standardized accuracy result. The mapping exists only in that page's memory; repeat calibration after a reload or camera-position change. It never moves or clicks the Windows cursor and is not connected to synthetic stream/batch analytics. Without the bundle, webcam mode falls back to face detection only. Gaze estimation and calibration remain experimental and have no labeled real-person accuracy validation or production attention analytics. Webcam telemetry separately reports camera-read, inference, JPEG-encoding, and total-loop timings to help identify throughput bottlenecks. On the development GPU, the model measured about 18 processed FPS (median 55 ms, p95 90 ms) on five synthetic 640×480 sample images. A live laptop-camera check before calibration produced estimates on all 8 sampled frames at about 10 processed FPS, with 59–77 ms inference times. The nine-point flow completed in a live browser session and displayed the visual pointer; this verifies the flow, not gaze accuracy. A subsequent 20-unique-frame GPU sample measured median 11.8 capture FPS (range 7.6–13.7), median 67.8 ms inference (49.2–143.8), and median 78.0 ms total loop (55.3–154.8). A brief five-frame sample was faster but was not representative of the sustained session. These measurements do not establish production performance or screen-point accuracy. Enter the development bearer token in the dashboard first; it is held in page memory and cleared from the input field, not persisted. Run the server directly on the laptop (not in Docker) for access to its webcam.
+```sh
+npm install --no-save --package-lock=false playwright@1.62.1
+npx playwright install chromium
+node tests/browser.cjs
+```
 
-The Docker image runs in production mode as a non-root user, binds port 8000, and requires `SIGHTLINE_JWT_SECRET` and `SIGHTLINE_WEBHOOK_SECRET` (each at least 32 bytes) plus `SIGHTLINE_AUDIT` pointing to durable storage. Supply secrets through your deployment secret manager and mount persistent storage at `/var/lib/sightline`; the image intentionally contains no default credentials. TLS must terminate at a trusted ingress. Until a real inference backend and cleared weights are configured, production mode rejects synthetic gaze streams, batches, and precomputed calibration rather than presenting simulated results as live analysis. The image is the CPU reference/control plane only; it is not the DeepStream/TensorRT production runtime.
+Run the following release checks separately. Both are expected to block a full-product release while required evidence is missing.
 
-`requirements.txt` contains runtime dependencies. `requirements-dev.txt` adds test-only packages.
+```sh
+python -m sightline.compliance.sbom sightline/compliance/weights_manifest.json --release
+python -m sightline.eval.harness --release
+```
+
+## Troubleshooting
+
+- If a second server cannot bind to port 8000, stop the earlier instance. The token must come from the server currently listening.
+- If live input is unavailable, check camera permission, model initialization, the read and write scopes and WebSocket forwarding. The browser needs localhost or HTTPS for camera capture.
+- If a session has no direction, check lighting, face position and whether more than one face is visible. Verify that Live view identifies OpenVINO. No-face frames are valid results.
+- If the audit verifier rejects the log, stop the service and preserve the file. Compare it against the external checkpoint and restore a verified backup before restart. Do not replace it with an empty file to clear an error.
