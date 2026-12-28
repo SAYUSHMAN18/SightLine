@@ -1,0 +1,4 @@
+# Shelf PostgreSQL runtime, migration, readiness, and retention dependencies.
+# Install alongside requirements-shelf.txt for database-backed deployments.
+psycopg[binary]==3.3.11
+python-dotenv==1.2.4

@@ -44,6 +44,7 @@ class GazeFSM:
     def reset(self) -> None:
         self.state = GazeState.SACCADE          # conservative start: no dwell until proven stable
         self.dwell_ms = 0.0
+        self.blink_count = 0
         self._t_prev = None
         self._low_v_ms = 0.0
         self._pre_blink = GazeState.SACCADE
@@ -100,6 +101,7 @@ class GazeFSM:
         if ear < p["ear_blink"]:
             self._pre_blink = self.state
             self.state, self._blink_ms, self._open_frames = GazeState.BLINK, 0.0, 0
+            self.blink_count += 1
             return self._out()
 
         # --- velocity-driven states ---

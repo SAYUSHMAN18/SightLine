@@ -2,7 +2,7 @@
 
 ## Scope
 
-Run one instance with one Uvicorn worker and one audit volume. This version keeps current sessions, simulator state, revocations, pending deliveries and webhook settings in process memory. Restarting clears them. It does not coordinate writers across processes. Use a dedicated, access-controlled host. Do not use this build to make decisions about people or as a validated 3D attention system.
+Run one instance with one Uvicorn worker and durable audit and authentication-state storage. Production JWT revocations persist in SQLite; camera sessions, pending deliveries and webhook settings remain in process memory and are cleared on restart. Production consent registration is disabled until a verifiable parental-consent provider is integrated; minor-context sessions therefore fail closed. The legacy synthetic stream, test-consent, manual-intrinsics and synthetic-batch tools are disabled in normal runtime and cannot be enabled in production. Their explicit `Settings.enable_synthetic_tools` opt-in is for automated tests only, not proof of consent or real camera behavior. This is still a single-host deployment, not a horizontally scaled service. Use a dedicated, access-controlled host. Do not use this build to make decisions about people or as a validated 3D attention system.
 
 ## Environment
 
@@ -12,6 +12,7 @@ Run one instance with one Uvicorn worker and one audit volume. This version keep
 | SIGHTLINE_JWT_SECRET | A distinct random secret of at least 32 characters from your secret manager. |
 | SIGHTLINE_WEBHOOK_SECRET | A separate random secret of at least 32 characters. |
 | SIGHTLINE_AUDIT | Durable audit file path. Compose mounts the audit volume at /var/lib/sightline. |
+| SIGHTLINE_AUTH_STATE | Durable SQLite file for token revocations. Production defaults beside the audit file; Compose uses /var/lib/sightline/auth-state.sqlite3. Keep it on the same durable local volume across restarts. |
 | SIGHTLINE_ENABLE_LIVE | Set to 1 to opt into experimental single-subject inference in production. Default is 0. |
 | SIGHTLINE_OPENVINO_MODEL_DIR | Path visible to Python. A complete verified bundle is required for production inference. |
 | SIGHTLINE_CONTAINER_MODELS | For Compose, set to /models to point Python at the read-only host models/openvino directory. |
@@ -38,7 +39,9 @@ Run the following in a private shell with access to the signing secret. Producti
 python -m scripts.issue_token operator-01 --role operator --minutes 15
 ```
 
-Viewer grants read access, operator adds stream management, and admin adds audit and configuration controls. The console requires read access. Camera/video sessions require both read and write. Treat printed tokens as credentials. Access is service-wide within a role. This single-tenant pilot does not provide enterprise SSO or durable revocation.
+Viewer grants read access, operator adds stream management, and admin adds audit and configuration controls. The console requires read access. Camera/video sessions require both read and write. Treat printed tokens as credentials. Access is service-wide within a role. Admins can revoke a still-valid token with `POST /v2/auth/revoke` and JSON `{"token":"<token>"}`; the server stores only a SHA-256 digest of its token ID and expiry, and audits only the digest. Send this credential-bearing request only over HTTPS. Revocations survive restart when the SQLite state file is retained. This single-tenant pilot does not provide enterprise SSO or cross-host revocation coordination.
+
+Keep the authentication-state database on a durable local filesystem, not a network share. For a consistent backup, stop the service before copying the SQLite file; preserve it across image upgrades and restore it together with the deployment configuration. Do not run multiple application replicas against this pilot state.
 
 ## Transport and optional inference
 
@@ -56,8 +59,8 @@ POST a raw MP4 body to /v2/batch/jobs with a write-capable bearer token, Content
 
 ## Service checks
 
-- GET /healthz reports liveness. GET /readyz checks the configured service and audit storage after initialization. A ready control plane can have live input disabled.
-- GET /v2/system/capabilities reports input availability. GET /v2/system/health reports live sessions and p95 processing time over at most 300 frames. It reports simulator statistics separately.
+- GET /healthz reports liveness. GET /readyz checks audit and authentication-state storage after initialization. A ready control plane can have live input disabled.
+- GET /v2/system/capabilities reports input availability. GET /v2/system/health reports live sessions and p95 processing time over at most 300 frames. Synthetic stream statistics are not part of normal runtime.
 - Test camera permission, cancellation, multiple faces, network loss, expiry, restart and removal of cached previews on the target browser and hardware.
 - For a failed rollout, stop the service, preserve the audit volume and restore the previous image and settings. Keep the same verified audit chain. Avoid running old and new writers concurrently.
 
@@ -85,4 +88,4 @@ python -m sightline.privacy.audit audit.jsonl --head EXPECTED_HEAD --count EXPEC
 
 A hash chain by itself cannot detect every truncation or full rewrite. For the 365-day retention policy, schedule an authorized POST to /v2/privacy/audit/prune after backing up and checking retention obligations. It prunes old entries and writes an audit event. Do not enable automatic pruning without resolving any holds. The readiness check detects missing or resized files. Full verification runs on startup and on demand.
 
-The webhook queue holds up to 128 events and retries transient failures outside the frame loop. It is best effort. Monitor failures and pending deliveries. Simulator events are the current source. After POST /v2/webhooks/rotate, update receiver configuration and the external secret manager before restart. POST /v2/webhooks/retire ends the in-process overlap. Re-register destinations after restart. The test endpoint signs a sample payload without sending it.
+The webhook queue holds up to 128 events and retries transient failures outside the frame loop. It is best effort. Monitor failures and pending deliveries. No production event source is currently connected; synthetic stream alerts exist only in explicit automated-test configuration. After POST /v2/webhooks/rotate, update receiver configuration and the external secret manager before restart. POST /v2/webhooks/retire ends the in-process overlap. Re-register destinations after restart. The test endpoint signs a sample payload without sending it.

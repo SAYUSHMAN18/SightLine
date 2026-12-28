@@ -1,0 +1,14 @@
+{
+  "name": "sightline-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Windows-first native desktop overlay for SightLine",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node ../tests/desktop_security.cjs && node ../tests/desktop_main.cjs"
+  },
+  "devDependencies": {
+    "electron": "45.8.2"
+  }
+}

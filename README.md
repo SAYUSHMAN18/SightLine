@@ -1,4 +1,16 @@
-# SightLine 2.2.1
+# SightLine 2.2.1 · CPU evaluation build
+
+**Eye tracking update** · [Implementation, measurements and remaining limitations](docs/EYE_TRACKING.md)
+
+**Creative QA** runs technical checks plus optional CPU-only product matching, speech transcription, on-screen text, product-reveal, reframe, and caption-overlap review cues. See the [setup and test guide](docs/CREATIVE_QA.md).
+
+**Track irises, pupils and blinks** is available on the local development server when the optional model is present. Disable it before a session for lower CPU use. Run `"Start SightLine.cmd" --basic` from Command Prompt to skip loading that model entirely. After validation, choose **Check drift** to test the center position. The three-minute reminder is optional. Export your dwell report before correcting the mapping.
+
+## Start here on a CPU laptop
+
+Double-click **Start SightLine.cmd** in this folder. Wait for application startup, visit [the local console](http://127.0.0.1:8000), paste the one-hour token and select **Connect**. After confirming permission, run **15 s check**. Correct any lighting, distance or focus warnings. Then use **Start camera → Calibrate → Validate**. The pointer and screen map appear after a successful five-target check. Keep the camera, head position and window size fixed. For an offline diagnostic after dependency installation, run `".\Start SightLine.cmd" --check` in Command Prompt. This uses generated data and leaves the camera off.
+
+Use **Start SightLine Scene.cmd** only when depth or in-frame targets are needed. It takes longer to initialize and uses a separate environment. On that server, start the camera in **Face & direction** and select **Analyze one scene frame** for an occasional snapshot while live direction continues. Wait for each result. Continuous scene analysis is available under **Scene · slow CPU snapshots**. See [CPU product review and test evidence](docs/CPU_PRODUCT_REVIEW.md).
 
 **Local evaluation only.** Five of the seven requested scene components run on CPU. Intel OpenVINO ADAS provides eye direction. L2CS-Net and CapStARE have no approved trained weights in this build. Production scene startup fails until the required reviews pass. See [verification and outstanding requirements](docs/STATUS.md).
 
@@ -39,36 +51,49 @@ The supplied project includes all eight verified FP16 model files. The Git ignor
 
 ```sh
 python -m pip install -r requirements-dev.txt
-python -m scripts.download_gaze_models
+python -m scripts.download_gaze_models --with-iris
 python -m scripts.serve
 ```
 
-A missing bundle enables face presence only in development. Incomplete bundles and failed checksums stop model loading. Set SIGHTLINE_OPENVINO_DEVICE to CPU if the GPU driver has trouble. Automatic selection attempts the GPU first and falls back to CPU. Model compilation can slow the first startup. The default cache lives in models/openvino/.cache.
+A missing bundle enables face presence only in development. Incomplete bundles and failed checksums stop model loading. Both Windows launchers use CPU. Direct server runs default to CPU and support an explicit SIGHTLINE_OPENVINO_DEVICE override. AUTO tries a detected GPU first and falls back to CPU on compilation failure. Model compilation can slow the first startup. The default cache lives in models/openvino/.cache.
 
 ## Camera check
 
 Connect, choose **Face & direction**, confirm permission and select **15 s check**. Allow the browser to use the camera. The test stops on its own after 15 seconds of camera access, including connection time. **Stop** and **Stop session** end it earlier. Hiding the tab also cancels pending requests.
 
-**Results** counts replies received before the browser stopped. The server may finish a frame that was still processing when capture stopped. The live rate uses up to 24 recent results. The summary uses the mean rate between the first and last result and reports the 95th percentile of server processing times over the last 1,000 frames at most. Missing estimates stay blank. A high detection count does not measure where someone is actually looking. Disconnect to clear the summary. Scene mode shows a small live camera preview beside the last analyzed frame while the next result is pending.
+**Results** counts replies received before the browser stopped. The server may finish a frame that was still processing when capture stopped. The live rate uses up to 24 recent results. The summary reports the mean response rate between the first and last result plus server-processing and end-to-end 95th-percentile delays over at most the latest 1,000 frames. Missing estimates stay blank. A high detection count does not measure where someone is actually looking. Disconnect to clear the summary. Scene mode shows a small live camera preview beside the last analyzed frame while the next result is pending.
+
+## Live movement labels and full-scene descriptions
+
+The live camera grid updates locally with each received frame. Its installed models report face/person regions and available pose or depth estimates; they do not identify every object or action, and an empty cell means only that the local model reported no person there. These experimental detections do not establish attention, intent or health.
+
+For a broader description, configure `SARVAM_API_KEY`, then explicitly check the scene-image consent box and click **Describe this frame**. SightLine sends one resized JPEG still (maximum 640 × 480) through its server to Sarvam's image-capable `glm5.3-flash` model. The response contains one overall caption and descriptions for a coarse 3 × 3 image grid, not a literal explanation or segmentation of every pixel. Frames are not sent automatically or continuously to Sarvam. SightLine does not save the still image, but Sarvam processes it under its provider terms and may charge for it. This server handles one Sarvam explanation at a time: a concurrent request receives a short retry hint instead of waiting in a queue. After an explanation finishes, there is no fixed cooldown.
+
+The separate **Explain recent activity** action is text-only: it sends up to 20 recent local event labels and relative times, never images or video. Install the pinned project requirements before enabling either Sarvam action. Store the key in the project-root `.env` file as `SARVAM_API_KEY=your_rotated_key`; `.env.example` provides a blank template. The server loads this file automatically, while values already set in the process environment take precedence. The real `.env` file is ignored by Git. Never commit a key or paste it into chat. If a key has been exposed, revoke it and configure a replacement.
+
+A non-empty key only confirms that configuration is present; it does not confirm the key is valid or that the account can use the selected model. Scene-request failures now distinguish authentication, model access/not-found, request compatibility, credits, provider rate limits, connection failures and unexpected responses without logging the key or image. A scene explanation has a 12-second provider timeout; actual latency depends on Sarvam and has not been measured with a live request. Restart the server after updating its code or `.env` configuration.
 
 ## Workflows
 
-- **Face & direction** shows source frames, detected boxes, direction and processing time. Keep one face visible. The model abstains when multiple valid face boxes are detected. It cannot determine age or verify consent. The CSV contains up to the most recent 10,000 samples and leaves missing angles blank. Video playback is sampled at inference speed. Frames can be skipped. No server-side MP4 upload is required.
-- **Pointer calibration** uses nine targets and a separate five-target validation. Look at each dot until it advances. Press Escape to cancel. Repeat after moving the camera or resizing the window. This personal mapping is visual only. The validation error in CSS pixels describes this session.
-- **Simulator** creates a development stream, submits demo intrinsics and checks the calibration and consent gates before running. Use a new stream ID for changed consent settings. An admin can register a test reference in Privacy for the ID entered on the Simulator tab. Revocation or expiry stops the associated simulation. These references are for testing only.
-- **Timeline** shows the last 240 simulated frames and exports per-zone fixation counts. Simulator batch export is synthetic JSON. Live results never enter simulated zone totals.
-- **Privacy** shows storage settings and an admin-only audit verifier and export. The log contains actor IDs, actions, timestamps and digests. Keep exports private. The webhook rotation action changes the process key until restart.
-- **System** reports live frame totals, recent processing latency, active streams, dropped telemetry frames and webhook failures. Server processing time excludes browser rendering and network latency.
+- **Windows desktop shell** is an optional native wrapper around the loopback console. Start the service first, then open a second PowerShell window in `desktop` and run `npm install` followed by `npm start`. The shell exposes monitor selection and a click-through overlay only after a validated OBS overlay URL is created. It does not start camera capture by itself and does not provide a virtual camera.
+- **Face & direction** shows source frames, detected boxes, direction and server/end-to-end delay. Keep one face visible. The model abstains when multiple valid face boxes are detected. It cannot determine age or verify consent. The optional CPU iris model's blink counts are experimental: they need an open-eye baseline and observed bilateral closure/reopening; low frame rates, uncertain eye landmarks, and long frame gaps can miss events. Do not use these estimates for medical or safety decisions. The CSV contains up to the most recent 10,000 samples and leaves missing angles blank. Video playback is sampled at inference speed. Frames can be skipped. No server-side MP4 upload is required.
+- **Pointer calibration** offers dense 5 × 5 and medium 4 × 4 grids, nine-target quadratic fit, quick five-target linear fit and a continuous 18-second Lissajous path, each followed by a separate five-target validation. Enter full-screen mode on the target display before calibration. The pointer normally remains inside the SightLine page. After validation, select **OBS overlay URL** to use an OBS Browser Source, or launch the optional Electron shell for a transparent, click-through overlay on a selected monitor. The native shell loads only the loopback SightLine service, uses a sandboxed renderer, and grants video capture only to that service origin. The random overlay URL expires after 10 minutes or when the session stops; it transmits normalized pointer coordinates only, not camera frames. Neither overlay is a virtual-camera device. Exiting full-screen or resizing invalidates the mapping. To run the shell, start the server, then run `npm install` and `npm start` from `desktop`; set `SIGHTLINE_URL` if the local service uses a non-default port. You may explicitly export or import a versioned JSON calibration profile; imported profiles must pass fresh validation with the live camera. Profiles contain mapping coefficients, not images or camera samples. Available filters are raw, time-aware EMA, Kalman, Kalman+EMA and a 0.5-second KDE density mode with a spread ellipse. Filters change smoothing and lag, not gaze-model accuracy.
+- **Screen dwell** estimates time in nine regions of the visible browser viewport after validation. Download the aggregate CSV before starting another session, recalibrating, validating again, clearing or disconnecting. Stopping capture keeps this report available while clearing the personal mapping. The directions CSV also includes per-frame status and head angles. Gaps never become zero-degree measurements.
+- **Live session timeline** shows up to 240 recent summaries, newest first, from the current camera or local-video session and exports those same frame summaries as CSV. Each row is one processed frame; labels such as eyes-closed, blink, coarse image-left/right gaze and head movement are local estimates, not conclusions about attention or intent. Sustained labels can span adjacent frames; a blink belongs only to its detected frame. The timeline contains no images and is cleared on a new session or disconnect.
+- **Minor sessions** are unavailable until a verifiable parental-consent provider and jurisdiction-specific controls are integrated. The old synthetic simulator, test-consent endpoints and synthetic batch input are disabled in normal runs; automated tests may opt in explicitly, and production refuses that setting.
+- **Privacy** shows storage settings and an admin-only audit verifier and export. The log contains actor IDs, actions, timestamps and digests. Keep exports private. Admins can revoke a token with `POST /v2/auth/revoke`; production revocations persist in the local state database. The webhook rotation action changes the process key until restart.
+- **System** reports service health, live-session counts, processing latency, dropped telemetry frames and webhook failures. Server processing time excludes browser rendering and network latency.
 
 ## Before deployment
 
-Read [the deployment guide](docs/DEPLOYMENT.md) and [release status](docs/STATUS.md). Production mode disables simulator execution, server webcam access, generated admin credentials and browser inference by default. The live path requires explicit activation. Readiness describes the configured service only.
+Read [the deployment guide](docs/DEPLOYMENT.md) and [release status](docs/STATUS.md). Normal runtime disables the legacy synthetic simulator, synthetic batch input, test-consent registry and manual-intrinsics shortcut. Production also disables server webcam access, generated admin credentials and browser inference by default; the live path requires explicit activation. Readiness describes the configured service only.
 
 ## Verify changes
 
 ```sh
 python -m pytest -q
 python -m pip check
+npm test --prefix desktop
 python -m sightline.compliance.redlines .
 python -m sightline.compliance.sbom sightline/compliance/weights_manifest.json
 python -m sightline.eval.harness

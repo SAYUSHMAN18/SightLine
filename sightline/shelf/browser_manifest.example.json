@@ -1,0 +1,10 @@
+{
+  "runtime_type": "browser-wasm",
+  "model_id": "replace-with-reviewed-model-id",
+  "model_version": "replace-with-reviewed-model-version",
+  "wasm_relative_path": "replace-with-cleared-model.wasm",
+  "wasm_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "audit_required": true,
+  "audit_cleared": false,
+  "license_spdx": "UNKNOWN"
+}

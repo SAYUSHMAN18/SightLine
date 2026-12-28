@@ -12,7 +12,7 @@
 <header><div class="bar">
 <strong class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M3 15V5h10m14 0h10v10M3 25v10h10m14 0h10V25M6 20Q20 3 34 20Q20 37 6 20Z"/><circle cx="20" cy="20" r="4" fill="currentColor"/></svg>SIGHTLINE</strong>
 <nav aria-label="Workspace">
-<button data-page="live" aria-current="page">Live view</button><button data-page="demo">Simulator</button><button data-page="timeline">Timeline</button><button data-page="privacy">Privacy</button><button data-page="system">System</button>
+<button data-page="live" aria-current="page">Live view</button><button data-page="timeline">Timeline</button><button data-page="privacy">Privacy</button><button data-page="system">System</button>
 </nav><span class="badge" id="env">Signed out</span></div></header>
 <main>
 <div class="row between"><div><div class="eyebrow" id="kicker">WORKSPACE / 01</div><h1 id="title">Live view</h1></div>
@@ -36,55 +36,125 @@
 <span id="previewLabel" hidden>LIVE</span><span id="processing" hidden></span></div>
 </div>
 <div class="row between"><span id="webcamStatus">No frames received</span><span class="mono" id="device">—</span></div>
+<div id="eyePanel" hidden>
+<div class="eyeReadings">
+  <div>Eye state<strong id="eyeState">—</strong></div>
+  <div>Blinks<strong id="blinkCount">0</strong></div>
+  <div>Pupils found<strong id="pupilCount">—</strong></div>
+</div>
+<p><span class="irisKey">○ Iris</span> · <span class="pupilKey">● Estimated pupil</span> · Blink counts are experimental; low frame rates can miss events.</p>
+</div>
+<div id="activityPanel" hidden>
+<h3>Live movement labels</h3>
+<strong id="activityNow" role="status">Waiting for a camera session.</strong>
+<ul id="activityHistory" aria-live="polite"></ul>
+<p>Experimental local estimates only. They do not establish attention, intent, or health.</p>
+<div id="sarvamControls" hidden>
+<label class="check"><input type="checkbox" id="shareActivity">When I request an explanation, send only these recent event labels to Sarvam. No camera frames or video are sent.</label>
+<button id="explainActivity" disabled>Explain recent activity</button>
+<p id="activityExplanation" role="status" aria-live="polite"></p>
+</div>
+</div>
+<div id="liveScenePanel" hidden>
+<h3>Live camera grid</h3>
+<p id="localSceneCaption">Local detections will appear here. A missing detection does not prove a region is empty.</p>
+<div id="localSceneGrid" class="scene-grid" role="grid" aria-label="Live camera detections by image region"></div>
+<p>Continuous local view is limited to person/face detections and available pose estimates. It does not identify every object or action.</p>
+<div id="sceneExplainPanel" hidden>
+<label class="check"><input type="checkbox" id="sceneImageConsent">When I click Describe this frame, send one still image to Sarvam for an overall caption and 3 × 3 region descriptions. This is not continuous cloud video.</label>
+<button id="describeScene" disabled>Describe this frame</button>
+<p id="sceneExplainStatus" role="status" aria-live="polite"></p>
+<div id="sceneExplainOutput" hidden>
+<strong id="sceneSummary"></strong>
+<div id="sceneRegionGrid" class="scene-grid" role="grid" aria-label="Sarvam descriptions by image region"></div>
+</div>
+</div>
+<p id="sceneExplainUnavailable" hidden></p>
+</div>
+<div id="snapshotTools" hidden>
+<button id="snapshot">Analyze one scene frame</button>
+<p>Keep live direction running while the CPU estimates depth and gaze targets on one frame. This can take several seconds.</p>
+</div>
 <div id="scenePanel" hidden>
 <div class="row between"><h3>Scene measurements</h3><button id="saveScene" disabled>Export JSON</button></div>
-<p id="sceneInfo" role="status"></p><div id="measurements"></div>
+<p id="sceneInfo" role="status"></p><canvas id="snapshotFrame" hidden aria-label="Scene snapshot with person boxes and estimated targets"></canvas><div id="measurements"></div>
 </div>
 </article>
 <div class="stack">
 <article><h2>Session controls</h2>
 <div id="modes" hidden>
 <label for="analysis">Analysis mode</label>
-<select id="analysis"><option value="direction">Face &amp; direction</option><option value="scene">Scene · depth &amp; gaze target</option><option value="calibrated">3D scene · calibrate camera</option></select>
+<select id="analysis"><option value="direction">Face &amp; direction · live</option><option value="scene">Scene · slow CPU snapshots</option><option value="calibrated">3D scene · calibrate camera</option></select>
 <p id="sceneHelp" hidden>Indoor evaluation only. Each frame can take several seconds. The blue mark shows a predicted in-frame target.</p>
 <p id="boardHelp" hidden><a href="/v2/calibration/board.png" download>Download ChArUco board</a>. Print flat at 100% aspect ratio. Show eight or more angles with at least twelve visible corners. Keep the camera fixed afterward.</p>
 </div>
 <p>Camera or sampled video frames go to this SightLine server for in-memory analysis. Audio stays off. Use footage of consenting adults only.</p>
+<label id="eyeOption" class="check" hidden><input type="checkbox" id="eyeDetail" checked>Track irises, pupils and blinks. Turn off for lower CPU use.</label>
 <label class="check"><input type="checkbox" id="notice">I have permission from every adult in view. No minors are present.</label>
 <div class="row"><button class="primary" id="webcamStart" disabled>Start camera</button><button id="quickCheck" disabled>15 s check</button><button id="open" disabled>Open video</button><input type="file" id="file" accept="video/*" hidden><button id="webcamStop" class="danger" hidden>Stop session</button></div>
-<p id="quickHelp">The 15 s check automatically stops the camera and reports frame rate, detection gaps and processing time.</p>
+<p id="quickHelp">The 15 s check automatically stops the camera and reports frame rate, detection gaps, server processing and end-to-end delay.</p>
 <p id="model">Model status will appear after you connect.</p>
 </article>
-<article id="pointerTools"><h2>Pointer calibration</h2><p id="gazeCalibrationStatus" role="status">Start the camera and follow nine targets. Check the result against five new targets. The pointer stays inside this page.</p>
-<div class="row"><button id="calibratePointer" disabled>Calibrate</button><button id="validatePointer" disabled>Validate</button><button id="clearPointer" disabled>Clear</button></div></article>
+<article id="pointerTools">
+<div class="row between"><h2>Screen calibration</h2><span class="badge" id="pointerStatus">Not calibrated</span></div>
+<p id="gazeCalibrationStatus" class="calibration-status" role="status">Start the camera, then calibrate and validate to enable the pointer.</p>
+<div class="primary-actions">
+<button id="displayMode" aria-pressed="false">Use full screen</button>
+<button class="primary" id="calibratePointer" disabled>1 · Calibrate</button>
+<button id="validatePointer" disabled>2 · Validate</button>
+</div>
+<details class="advanced-settings">
+<summary>Advanced calibration &amp; overlays</summary>
+<div class="advanced-body">
+<label for="calibrationDensity">Calibration routine</label>
+<select id="calibrationDensity"><option value="25">Dense 5 × 5 grid · recommended</option><option value="16">Medium 4 × 4 grid</option><option value="9">Nine-point · quadratic</option><option value="5">Five-point · quick linear</option><option value="lissajous">Continuous Lissajous · 18 seconds</option></select>
+<p>Validation with five held-out targets is always required before pointer use.</p>
+<label for="pointerFilter">Pointer smoothing</label>
+<select id="pointerFilter" disabled><option value="ema">Time-aware EMA · recommended</option><option value="none">None · raw</option><option value="kalman">Kalman · experimental</option><option value="kalman_ema">Kalman + EMA · experimental</option><option value="kde">KDE mode + density ellipse · 0.5 s</option></select>
+<div class="row"><button id="clearPointer" disabled>Clear calibration</button><button id="createOverlay" disabled>OBS overlay URL</button></div>
+<div id="overlayTools" hidden><label for="overlayUrl">OBS Browser Source URL · 10-minute link</label><input id="overlayUrl" readonly><button id="closeOverlay">Close OBS overlay</button><p>Copy this URL into OBS. It transmits pointer coordinates only, not camera frames.</p><div id="desktopOverlayTools" hidden><label for="desktopDisplay">Desktop display</label><select id="desktopDisplay"></select><div class="row"><button id="launchDesktopOverlay">Launch native overlay</button><button id="closeDesktopOverlay">Close native overlay</button></div></div></div>
+<div class="profile-actions"><button id="exportProfile" disabled>Export profile</button><button id="importProfile" disabled>Import profile</button><input id="profileFile" type="file" accept="application/json,.json" hidden></div>
+<p>Imported profiles require fresh validation with this camera.</p>
+</div>
+</details>
+<div id="screenMap" hidden>
+<div class="row between"><span class="badge" id="regionLabel">Waiting for gaze</span><button id="checkCenter">Check drift</button></div>
+<label class="check"><input id="autoDrift" type="checkbox">Show a center target every 3 minutes to check drift</label>
+<p id="driftNote">Look at the center target during the check. A correction starts a new map after validation.</p>
+<div class="row between"><h3>Screen dwell</h3><button id="exportMap">CSV</button></div>
+<p id="mapStatus"></p><div id="dwellGrid" aria-label="Estimated time by viewport region"></div>
+<p>Time in each third of this browser window. Only continuous visits of 250 ms or more count. Gaps are excluded.</p>
+</div></article>
 <article><div class="row between"><h2>Direction history</h2><button id="exportLive" disabled>CSV</button></div>
 <canvas id="plot" width="600" height="120" aria-label="Recent yaw and pitch estimates"></canvas>
 <div class="legend"><span>Yaw</span><span>Pitch</span>Last 90 samples · ±90°</div>
 </article></div></div>
 </section>
-<section id="demo" hidden>
-<div class="grid"><article><div class="row between"><h2>Simulated scene</h2><span class="badge" id="tier">Idle</span></div>
-<canvas id="cv" width="760" height="460"></canvas><p id="hud" role="status">Run the simulation to view gaze rays and intersections.</p></article>
-<article><h2>Stream setup</h2><p>Development only. The scene, camera intrinsics and body hits are synthetic. The start gate requires error below 0.5 px.</p>
-<div class="fields"><label>Stream ID<input id="sid" value="demo_cam" maxlength="64"></label><label>Focal length (px)<input id="fx" type="number" value="1400" min="1"></label><label>Reprojection error (px)<input id="rp" type="number" step=".01" value="0.31" min="0"></label></div>
-<label class="check"><input type="checkbox" id="minor">Test the minor consent gate</label>
-<div class="row"><button class="primary" id="startbtn">Run simulation</button><button id="stopbtn" disabled>Stop</button><button id="batch">Run batch</button></div><p id="calout" role="status"></p>
-<h3>Simulate load</h3><div class="fields"><label>GPU %<input type="number" id="g" value="50"></label><label>Temp °C<input type="number" id="t" value="60"></label><label>Latency ms<input type="number" id="l" value="80"></label></div><button id="sim">Apply load</button></article></div>
-</section>
 <section id="timeline" hidden>
-<article><div class="row between"><h2>Simulation timeline</h2><button id="csv" disabled>Export summary CSV</button></div><p>Last 240 simulated frames. Zone totals include all fixation frames in the current run.</p>
-<div id="tl">Run a simulation to populate this timeline.</div><div id="key" class="row"></div><h3>Fixations by zone</h3><div id="zones"></div></article>
+<article><div class="row between"><h2>Live session timeline</h2><button id="timelineCsv" disabled>Export CSV</button></div>
+<p id="timelineStatus" role="status">Start a live camera or local video session to populate this timeline.</p>
+<p>Newest frame first. Each row records one processed frame: its time, frame number, direction estimate (if available), and the activity labels detected on that frame. Labels are frame-level estimates; sustained activity can appear on adjacent frames, but a blink event belongs only to the frame that detected it.</p>
+<details><summary>What the activity labels mean</summary>
+<ul>
+<li><strong>Gaze toward image-left/right:</strong> estimated camera-relative gaze direction after crossing a coarse yaw threshold; it does not identify the object being viewed.</li>
+<li><strong>Eyes appear closed:</strong> the eye model estimated closed eyes in this frame. Occlusion, blur and lighting can affect this estimate.</li>
+<li><strong>Blink detected:</strong> the local tracker estimated a brief eye-closure and reopening event. Missed frames can affect detection.</li>
+<li><strong>Head is moving:</strong> estimated head pose changed by at least 5° between recent frames; the label can remain active briefly while movement continues.</li>
+<li><strong>Yaw / pitch:</strong> model-estimated angles in degrees, not screen coordinates or a confirmed point of attention.</li>
+</ul>
+<p>These are experimental visual estimates, not conclusions about attention, intent, health or mood. Only timestamps, frame status, estimates and local labels are kept in browser memory; images are not included. Starting another session or disconnecting clears the timeline.</p>
+</details>
+<ol id="liveTimeline" class="live-timeline" aria-live="polite"></ol></article>
 </section>
 <section id="privacy" hidden><div class="grid">
 <article><h2>Audit &amp; retention</h2><p>Check the server’s storage settings or verify the sequence and hashes of its audit entries. Detecting a missing tail requires an external checkpoint.</p>
 <div class="row"><button id="att">Storage settings</button><button id="ver">Verify chain</button><button id="export">Export log</button></div><pre id="pout" role="status"></pre></article>
-<div class="stack"><article><h2>Simulator consent</h2><p>Register a test reference for the stream ID on the Simulator tab. Revocation stops the matching stream. Use a new reference after revocation.</p>
-<div class="row"><label>Reference <input id="cref" value="cns_8839a1c2" maxlength="12"></label><button id="creg">Register</button><button id="crev">Revoke</button></div></article>
+<div class="stack"><article><h2>Minor sessions</h2><p>Real minor sessions are disabled until verifiable parental consent and jurisdiction-specific privacy controls are integrated. Test references are not accepted by the running app.</p></article>
 <article><h2>Webhook signing</h2><p>Rotation changes the in-memory key until restart. Save the returned value in your deployment’s secret manager.</p><button id="rot">Rotate secret</button><button id="hideSecret" hidden>Hide secret</button></article></div></div></section>
 <section id="system" hidden><div class="grid">
 <article><div class="row between"><h2>Service health</h2><button id="refresh">Refresh</button></div><pre id="health"></pre></article>
-<article><h2>Latest simulated frame</h2><pre id="json">Waiting for simulation data.</pre></article></div></section>
-<footer>SightLine v2.2.1 <span>Experimental gaze direction · No validated body attribution from video</span></footer>
+</div></section>
+<footer>SightLine v2.2.1 · CPU evaluation <span>Experimental gaze direction · No validated body attribution from video</span></footer>
 </main>
 <div id="gazeCalibrationOverlay" hidden aria-hidden="true"><div id="gazeCalibrationNote" aria-live="polite"></div><div id="gazeCalibrationTarget"></div><button id="cancel">Cancel · Esc</button></div>
 <div id="gazePointer" aria-hidden="true"></div>

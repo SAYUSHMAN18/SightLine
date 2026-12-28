@@ -14,12 +14,13 @@ from sightline.perception.openvino_gaze import OpenVINOGazeEstimator
 from sightline.privacy.audit import AuditLog, verify_chain
 
 SECRET = "test-admin-" * 4
-ADMIN = issue(SECRET, "admin", ["admin"])
+ADMIN = issue(SECRET, "admin", ["admin"], ttl_s=10 * 365 * 24 * 60 * 60)
 HEADERS = {"authorization": "Bearer " + ADMIN}
 PACKET = struct.pack(">HH", 32, 32) + bytes([1, 2, 3, 255]) * 1024
 
 
 def application(tmp_path, **options):
+    options.setdefault("enable_synthetic_tools", options.get("environment", "development") != "production")
     return create_app(
         Settings(
             jwt_secret=SECRET,
@@ -63,6 +64,16 @@ def test_live_requires_adult_notice_and_both_scopes(tmp_path):
             assert caught.value.code == 4403
 
 
+def test_detail_mode_rejects_unavailable_or_non_boolean(tmp_path):
+    with TestClient(application(tmp_path)) as client:
+        for value in (True, "false", 0):
+            with client.websocket_connect("/v2/live/gaze", headers=HEADERS) as ws:
+                ws.send_json({"source": "video", "adult_notice": True, "eye_detail": value})
+                with pytest.raises(WebSocketDisconnect) as exc:
+                    ws.receive_json()
+                assert exc.value.code == 4403
+
+
 def test_live_metadata_only_and_immediate_revoke(tmp_path):
     app = application(tmp_path)
     with TestClient(app) as client:
@@ -76,7 +87,7 @@ def test_live_metadata_only_and_immediate_revoke(tmp_path):
             result = ws.receive_json()
             assert result["faces"] == [] and result["source"] == "video"
             assert "preview" not in json.dumps(result)
-            app.state.ctx["auth"].revoked.add("admin")
+            app.state.ctx["auth"].revoked.add(app.state.ctx["auth"].verify(ADMIN)["jti"])
             ws.send_bytes(PACKET)
             with pytest.raises(WebSocketDisconnect) as caught:
                 ws.receive_json()
@@ -105,6 +116,18 @@ def test_production_default_does_not_open_host_camera_or_live_input(tmp_path):
         assert c.get("/").headers["cache-control"] == "no-store"
     with pytest.raises(ValueError):
         application(tmp_path, environment="production", enable_live=True)
+
+
+def test_production_rejects_unverified_parental_consent(tmp_path):
+    app = application(tmp_path, environment="production")
+    with TestClient(app, headers=HEADERS) as client:
+        response = client.post(
+            "/v2/consent",
+            json={"ref_id": "cns_12345678", "stream_id": "minor-stream"},
+        )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "verifiable parental consent provider is not configured"
 
 
 def test_malformed_or_missing_audit_is_detected(tmp_path):

@@ -8,3 +8,8 @@ opencv-python-headless==4.14.0.94
 openvino==2026.5.1
 scipy==1.18.1
 httpx==0.29.0
+PyJWT==2.15.1
+sarvamai==0.1.52
+python-dotenv==1.2.4
+license-expression==30.4.4
+boolean.py==5.0

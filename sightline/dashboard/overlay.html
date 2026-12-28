@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SightLine OBS gaze overlay</title>
+<style>
+html,body{width:100%;height:100%;margin:0;overflow:hidden;background:transparent}
+#marker{position:fixed;display:none;width:22px;height:22px;border:3px solid #ff334f;border-radius:50%;box-shadow:0 0 0 2px #fff,0 0 14px #ff334f;transform:translate(-50%,-50%);pointer-events:none}
+#status{position:fixed;left:12px;top:12px;padding:6px 10px;border-radius:5px;background:#111c;color:#fff;font:13px system-ui,sans-serif}
+</style>
+</head>
+<body>
+<div id="marker" aria-hidden="true"></div>
+<div id="status">Connecting to SightLine…</div>
+<script src="/static/overlay.js" defer></script>
+</body>
+</html>

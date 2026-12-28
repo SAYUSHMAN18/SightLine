@@ -1,0 +1,45 @@
+{
+  "release": "creative-cpu-5",
+  "bundle": "creative-cpu-3",
+  "cpu_only": true,
+  "model_bundle": "none",
+  "detectors": {
+    "dimensions": "technical",
+    "timeline": "technical",
+    "product_identity": "review_cue",
+    "speech_transcription": "whisper_cpp_external",
+    "ocr": "tesseract_external",
+    "movement": "review_cue",
+    "lip_sync": "experimental_heuristic"
+  },
+  "pinned_dependencies": {
+    "pyav": "16.1.0",
+    "opencv_python_headless": "4.14.0.94",
+    "numpy": "2.5.5",
+    "python": "3.12"
+  },
+  "automatic_blockers": [
+    "dimensions",
+    "duration",
+    "audio_track",
+    "invalid_media"
+  ],
+  "observe_only": [
+    "product_identity",
+    "speech_transcription",
+    "speech_script",
+    "on_screen_text",
+    "product_reveal",
+    "reframe_integrity",
+    "caption_overlap",
+    "av_timeline",
+    "lip_sync"
+  ],
+  "evidence_required_before_blocking": {
+    "product_identity": "approved held-out SKU benchmark",
+    "speech": "approved English/Hindi critical-field benchmark",
+    "movement": "approved event and track-continuity benchmark",
+    "lip_sync": "approved dubbing and offset benchmark",
+    "av_timeline": "approved mixed-container timing benchmark"
+  }
+}

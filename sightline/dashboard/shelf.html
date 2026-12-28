@@ -1,0 +1,10 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Shelf studio · SightLine</title><link rel="stylesheet" href="/static/shelf.css">
+<main><header>SIGHTLINE / SHELF</header><h1>Packaging studies</h1><p class="controls"><a href="/static/shelf-lab.html">Open local CPU gaze experiment</a></p><p id="status" role="status"></p>
+<section class="controls"><h2>Workspace</h2><label>Researcher token<input type="password" id="token" autocomplete="off"></label><label>Organization ID<input id="org" list="organizations"></label><datalist id="organizations"></datalist><button id="list" class="secondary">Load my workspaces</button>
+<details><summary>Create a workspace</summary><label>Workspace name<input id="orgName" maxlength="200"></label><label>Workspace slug<input id="slug" maxlength="63" placeholder="design-studio"></label><button id="newOrg">Create workspace</button></details></section>
+<section class="controls"><h2>Create a findability study</h2><form id="create"><label>Study title<input required id="title" maxlength="200"></label>
+<p>The first package is the search target. Each invitation displays the four packages in randomized positions.</p><div id="packs" class="packs"></div><button>Publish study</button></form></section>
+<section class="controls"><h2>Run a study</h2><label>Study ID<input id="study"></label><label>Target product ID<input id="target"></label>
+<label>Optional redesign artwork for a two-arm comparison<input id="redesign" type="file" accept="image/png,image/jpeg,image/webp"></label>
+<button id="invite">Create private invitation</button><button class="secondary" id="report">Refresh report</button><button id="print" class="secondary">Print report</button>
+<p><a id="link"></a></p></section><section><h2>Findability report</h2><div id="results">Select a study and refresh its report.</div></section></main><script defer src="/static/shelf.js"></script></html>

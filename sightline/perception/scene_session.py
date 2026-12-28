@@ -42,6 +42,11 @@ def face_estimate(detector, frame, head):
     face["box_px"] = [x, y, w, h]
     face["center_normalized"] = [(x + w / 2) / frame.shape[1], (y + h / 2) / frame.shape[0]]
     face["eye_boxes_px"] = [[i + left, j + top, a, b] for i, j, a, b in face.get("eye_boxes_px", [])]
+    for eye in face.get("eyes") or []:
+        for key in ("iris_px", "pupil_px"):
+            if eye.get(key) is not None:
+                u, v = eye[key]
+                eye[key] = [u + left, v + top]
     return face
 
 

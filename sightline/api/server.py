@@ -4,15 +4,24 @@ Run behind TLS 1.3 (uvicorn --ssl-*, or an ingress); mTLS is an Enterprise-tier 
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
+import hashlib
+import importlib.util
 import json
+import logging
+import sys
 import time
 import uuid
 from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
+from secrets import token_urlsafe
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
+import cv2
+import httpx
 import numpy as np
 from fastapi import (
     Depends,
@@ -26,9 +35,10 @@ from fastapi import (
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from .. import constants as C
+from ..ai.sarvam import SarvamCallError, summarize_activity, summarize_scene
 from ..core.calibration import calibrate_intrinsics
 from ..core.degradation import DegradationGovernor
 from ..perception.gaze_calibration import fit_gaze_calibration
@@ -44,10 +54,27 @@ from ..pipeline.scenarios import AttentionScene
 from ..privacy import webhooks as wh
 from ..privacy.audit import AuditLog
 from ..privacy.consent import ConsentError, ConsentStore, gate_stream_activation
-from .auth import Authenticator, AuthError
+from ..shelf.accounts import (
+    LazySQLiteShelfAccountStore,
+    PostgreSQLShelfAccountStore,
+    ShelfAccountStoreError,
+    UnavailableShelfAccountStore,
+)
+from ..shelf.catalog import (
+    LazySQLiteShelfCatalogStore,
+    ShelfCatalogConflict,
+    ShelfCatalogError,
+    ShelfCatalogNotFound,
+    UnavailableShelfCatalogStore,
+)
+from ..shelf.catalog_postgres import PostgreSQLShelfCatalogStore
+from ..shelf.browser_runtime import BrowserRuntimeError, validate_browser_runtime
+from ..shelf.measurements import GazeQualityPolicy
+from .auth import Authenticator, AuthError, AuthUnavailable, SQLiteRevocationStore
 from .live import credentials, install_live
 
 DASH = Path(__file__).resolve().parent.parent / "dashboard"
+log = logging.getLogger(__name__)
 
 
 StreamID = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
@@ -91,6 +118,60 @@ class WebhookIn(Payload):
     url: str = Field(max_length=1024)
 
 
+class TokenRevocationIn(Payload):
+    token: str = Field(min_length=1, max_length=4096)
+
+
+class ShelfOrganizationCreateIn(Payload):
+    slug: str = Field(min_length=3, max_length=63, pattern=r"^[a-z0-9][a-z0-9-]*$")
+    name: str = Field(min_length=1, max_length=200)
+
+
+class ShelfOrganizationMemberIn(Payload):
+    identity_issuer: str = Field(min_length=1, max_length=512)
+    identity_subject: str = Field(min_length=1, max_length=512)
+    role: Literal["owner", "admin", "researcher", "viewer"]
+    display_name: str | None = Field(default=None, max_length=200)
+
+
+class ShelfStudyCreateIn(Payload):
+    name: str = Field(min_length=1, max_length=200)
+    quality_policy: dict = Field()
+
+
+class ShelfStudyUpdateIn(Payload):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    status: Literal["draft", "active", "paused", "completed", "archived"] | None = None
+    quality_policy: dict | None = None
+
+
+class ShelfProductCreateIn(Payload):
+    name: str = Field(min_length=1, max_length=200)
+    brand: str | None = Field(default=None, max_length=200)
+    metadata: dict = Field(default_factory=dict)
+    image_object_key: str | None = Field(
+        default=None,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,1023}$",
+    )
+    image_sha256: str | None = Field(
+        default=None,
+        pattern=r"^[a-f0-9]{64}$",
+    )
+
+    @model_validator(mode="after")
+    def reject_public_image_url(self) -> ShelfProductCreateIn:
+        if self.image_object_key and self.image_object_key.lower().startswith(
+            ("http://", "https://")
+        ):
+            raise ValueError("image_object_key must be a private object key, not a URL")
+        return self
+
+
+class ShelfStudyProductIn(Payload):
+    product_id: str = Field(min_length=1, max_length=64)
+    position: int = Field(ge=1, le=4, strict=True)
+
+
 class GazeCalibrationPoint(Payload):
     yaw_deg: float
     pitch_deg: float
@@ -100,6 +181,93 @@ class GazeCalibrationPoint(Payload):
 
 class GazeCalibrationIn(Payload):
     points: list[GazeCalibrationPoint] = Field(max_length=100)
+    model_type: Literal["linear", "quadratic"] = "quadratic"
+
+
+class ActivityEvent(Payload):
+    kind: Literal["eyes_closed", "blink", "gaze_left", "gaze_right", "head_moving"]
+    at_seconds: int = Field(ge=0, le=60, strict=True)
+
+
+class ActivityExplainIn(Payload):
+    external_processing_confirmed: Literal[True]
+    events: list[ActivityEvent] = Field(min_length=1, max_length=20)
+
+
+class SceneExplainIn(Payload):
+    external_processing_confirmed: Literal[True]
+    image_data_url: str = Field(
+        min_length=64,
+        max_length=700_000,
+        pattern=r"^data:image/jpeg;base64,[A-Za-z0-9+/]+={0,2}$",
+    )
+
+
+def _jpeg_dimensions(data: bytes) -> tuple[int, int] | None:
+    if not data.startswith(b"\xff\xd8"):
+        return None
+    frame_markers = {
+        0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
+        0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF,
+    }
+    index = 2
+    while index + 4 <= len(data):
+        if data[index] != 0xFF:
+            return None
+        while index < len(data) and data[index] == 0xFF:
+            index += 1
+        if index >= len(data):
+            return None
+        marker = data[index]
+        index += 1
+        if marker in {0xD8, 0xD9, 0x01} or 0xD0 <= marker <= 0xD7:
+            continue
+        if index + 2 > len(data):
+            return None
+        segment_length = int.from_bytes(data[index : index + 2], "big")
+        if segment_length < 2 or index + segment_length > len(data):
+            return None
+        if marker in frame_markers:
+            if segment_length < 7:
+                return None
+            height = int.from_bytes(data[index + 3 : index + 5], "big")
+            width = int.from_bytes(data[index + 5 : index + 7], "big")
+            return width, height
+        if marker == 0xDA:
+            return None
+        index += segment_length
+    return None
+
+
+def _decode_scene_image(data_url: str) -> tuple[bytes, int, int]:
+    try:
+        image_bytes = base64.b64decode(data_url.partition(",")[2], validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise HTTPException(422, "Invalid JPEG image encoding") from exc
+    if not image_bytes or len(image_bytes) > 512_000:
+        raise HTTPException(413, "Scene image must be at most 512 KB")
+    dimensions = _jpeg_dimensions(image_bytes)
+    if dimensions is None:
+        raise HTTPException(422, "Scene image is not a valid JPEG")
+    width, height = dimensions
+    if not (32 <= width <= 640 and 32 <= height <= 480):
+        raise HTTPException(413, "Scene image must be between 32x32 and 640x480")
+    try:
+        decoded = cv2.imdecode(np.frombuffer(image_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+    except cv2.error as exc:
+        raise HTTPException(422, "Scene image could not be decoded") from exc
+    if decoded is None or decoded.shape[1] != width or decoded.shape[0] != height:
+        raise HTTPException(422, "Scene image could not be decoded")
+    return image_bytes, width, height
+
+
+def _sarvam_sdk_available() -> bool:
+    if sys.modules.get("sarvamai") is not None:
+        return True
+    try:
+        return importlib.util.find_spec("sarvamai") is not None
+    except (ImportError, ValueError):
+        return False
 
 
 class TierSim(Payload):
@@ -139,6 +307,11 @@ class Settings(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
     jwt_secret: str = Field(min_length=32, repr=False)
     audit_path: str
+    auth_state_path: str | None = None
+    shelf_account_state_path: str | None = None
+    shelf_database_url: str | None = Field(default=None, repr=False)
+    shelf_catalog_state_path: str | None = None
+    browser_runtime_manifest_path: str | None = None
     webhook_secret: str = Field(min_length=32, repr=False)
     environment: Literal["development", "production"] = "development"
     allow_query_token: bool = False
@@ -147,9 +320,12 @@ class Settings(BaseModel):
     frame_interval_s: float = Field(default=1 / 30, gt=0)
     loop_scene: bool = True
     openvino_model_dir: str | None = None
+    evaluate_iris: bool = True
     scene_dir: str | None = None
-    scene_eye: Literal["intel", "capstare", "l2cs-net"] = "intel"
+    sarvam_api_key: str | None = Field(default=None, min_length=1, repr=False)
+    scene_eye: Literal["intel", "capstare", "l2cs-net", "yakhyo-mobileone-s0"] = "intel"
     enable_video_batch: bool = False
+    enable_synthetic_tools: bool = False
 
 
 def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
@@ -157,6 +333,19 @@ def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
         raise ValueError("explicit Settings are required; do not use insecure implicit secrets")
     S = settings
     is_production = S.environment == "production"
+    if is_production and S.enable_synthetic_tools:
+        raise ValueError("synthetic tools are test-only and cannot be enabled in production")
+    synthetic_tools_enabled = S.enable_synthetic_tools and not is_production
+    sarvam_sdk_available = _sarvam_sdk_available()
+    sarvam_enabled = bool(S.sarvam_api_key and sarvam_sdk_available)
+
+    def sarvam_unavailable_reason() -> str | None:
+        if not S.sarvam_api_key:
+            return "SARVAM_API_KEY is not configured"
+        if not sarvam_sdk_available:
+            return "Sarvam SDK is unavailable"
+        return None
+
     if is_production and (S.allow_query_token or S.jwt_secret == S.webhook_secret):
         raise ValueError("production requires separate secrets and header-based authentication")
     if is_production and S.enable_live and not S.openvino_model_dir:
@@ -165,7 +354,6 @@ def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
         raise ValueError("Scene mode requires live inference and the OpenVINO eye bundle")
     if not S.scene_dir and S.scene_eye != "intel":
         raise ValueError("Additional eye providers require a scene bundle")
-    auth = Authenticator(S.jwt_secret)
     audit = AuditLog(S.audit_path)
     consents = ConsentStore()
     hub = Hub()
@@ -173,7 +361,9 @@ def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
     if S.openvino_model_dir:
         if not model_assets_available(S.openvino_model_dir):
             raise ValueError(f"No complete OpenVINO gaze model bundle at {S.openvino_model_dir}")
-        webcam_detector = OpenVINOGazeEstimator(S.openvino_model_dir)
+        webcam_detector = OpenVINOGazeEstimator(
+            S.openvino_model_dir, evaluate_iris=S.evaluate_iris and not is_production
+        )
     else:
         webcam_detector = WebcamFaceDetector()
     state: dict = {
@@ -184,20 +374,131 @@ def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
         "sim": {},
         "lat": deque(maxlen=300),
         "live_lat": deque(maxlen=300),
+        "overlay_rooms": {},
         "calib": {},
         "delivery_failures": 0,
+        "sarvam_client": None,
+        "sarvam_http_client": None,
+        "sarvam_client_lock": asyncio.Lock(),
+        "sarvam_request_lock": asyncio.Lock(),
+        "sarvam_in_flight": False,
     }
     state["webcam"] = LocalWebcam(webcam_detector)
 
     live_enabled = not is_production or S.enable_live
     if S.enable_video_batch:
-        import importlib.util
-
         if not S.openvino_model_dir or not live_enabled or not importlib.util.find_spec("av"):
             raise ValueError("Video batches need enabled live inference, OpenVINO models and PyAV")
     deliveries = asyncio.Queue(maxsize=128)
     batch_slots = asyncio.Semaphore(2)
     camera_lock = asyncio.Lock()
+    auth_state_path = S.auth_state_path
+    if is_production and not auth_state_path:
+        auth_state_path = f"{S.audit_path}.auth-state.sqlite3"
+    revocation_store = SQLiteRevocationStore(auth_state_path) if auth_state_path else None
+    auth = Authenticator(S.jwt_secret, revocation_store)
+    if S.shelf_database_url:
+        shelf_accounts = PostgreSQLShelfAccountStore(S.shelf_database_url)
+        shelf_catalog = PostgreSQLShelfCatalogStore(S.shelf_database_url)
+    elif not is_production:
+        shelf_account_path = (
+            S.shelf_account_state_path
+            or (auth_state_path and str(Path(auth_state_path).with_name("shelf-accounts.sqlite3")))
+            or f"{S.audit_path}.shelf-accounts.sqlite3"
+        )
+        shelf_accounts = LazySQLiteShelfAccountStore(shelf_account_path)
+        shelf_catalog_path = (
+            S.shelf_catalog_state_path
+            or f"{S.audit_path}.shelf-catalog.sqlite3"
+        )
+        shelf_catalog = LazySQLiteShelfCatalogStore(shelf_catalog_path)
+    else:
+        shelf_accounts = UnavailableShelfAccountStore()
+        shelf_catalog = UnavailableShelfCatalogStore()
+
+    async def get_sarvam_client():
+        async with state["sarvam_client_lock"]:
+            if state["sarvam_client"] is None:
+                try:
+                    from sarvamai import AsyncSarvamAI
+                except ImportError as exc:
+                    raise HTTPException(503, "Sarvam SDK is unavailable") from exc
+                transport = httpx.AsyncClient(timeout=12.0)
+                try:
+                    client = AsyncSarvamAI(
+                        api_subscription_key=S.sarvam_api_key,
+                        httpx_client=transport,
+                        timeout=12.0,
+                    )
+                except (TypeError, ValueError) as exc:
+                    await transport.aclose()
+                    log.warning(
+                        "Sarvam client initialization failed (%s)", type(exc).__name__
+                    )
+                    raise HTTPException(
+                        503,
+                        "Sarvam SDK client initialization failed; check SDK compatibility and configuration",
+                    ) from exc
+                state["sarvam_client"] = client
+                state["sarvam_http_client"] = transport
+            return state["sarvam_client"]
+
+    async def reserve_sarvam_request() -> None:
+        async with state["sarvam_request_lock"]:
+            if state["sarvam_in_flight"]:
+                raise HTTPException(
+                    429,
+                    "Sarvam is processing another explanation; retry shortly",
+                    headers={"Retry-After": "2"},
+                )
+            state["sarvam_in_flight"] = True
+
+    async def release_sarvam_request() -> None:
+        async with state["sarvam_request_lock"]:
+            state["sarvam_in_flight"] = False
+
+    def sarvam_http_error(exc: SarvamCallError) -> HTTPException:
+        log.warning(
+            "Sarvam request failed (kind=%s, status=%s)", exc.kind, exc.status_code
+        )
+        if exc.timed_out:
+            return HTTPException(504, "Sarvam explanation timed out; retry later")
+        if exc.status_code == 402:
+            return HTTPException(402, "Sarvam credits are exhausted")
+        if exc.status_code == 401:
+            return HTTPException(
+                503, "Sarvam authentication failed (HTTP 401); verify the configured key and account"
+            )
+        if exc.status_code == 403:
+            return HTTPException(
+                503,
+                "Sarvam rejected the configured key or model access (HTTP 403); "
+                "verify the API key and account permissions",
+            )
+        if exc.status_code == 429:
+            return HTTPException(429, "Sarvam rate limit reached; retry later")
+        if exc.status_code == 404:
+            return HTTPException(
+                502, "Sarvam model or API route was not found (HTTP 404); verify model availability"
+            )
+        if exc.status_code is not None and 400 <= exc.status_code < 500:
+            return HTTPException(
+                502,
+                f"Sarvam rejected the request (HTTP {exc.status_code}); verify model and request compatibility",
+            )
+        if exc.status_code is not None and exc.status_code >= 500:
+            return HTTPException(
+                502, f"Sarvam service returned HTTP {exc.status_code}; retry later"
+            )
+        if exc.kind == "connection":
+            return HTTPException(
+                503, "Could not connect to Sarvam; check network, DNS, proxy or TLS settings"
+            )
+        if exc.kind == "invalid_response":
+            return HTTPException(
+                502, "Sarvam returned an unexpected response; check model response-format support"
+            )
+        return HTTPException(502, "Sarvam explanation is temporarily unavailable")
 
     async def delivery_worker():
         while True:
@@ -211,26 +512,43 @@ def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        if not audit.ready():
-            raise RuntimeError("audit storage is not writable")
-        if S.openvino_model_dir and live_enabled:
-            await asyncio.to_thread(webcam_detector.prepare)
-        if S.scene_dir:
-            from ..perception.scene_models import SceneModels
-
-            state["scene"] = await asyncio.to_thread(
-                SceneModels, S.scene_dir, production=is_production, eye_provider=S.scene_eye
-            )
-        worker = asyncio.create_task(delivery_worker())
+        worker = None
         try:
+            if not audit.ready():
+                raise RuntimeError("audit storage is not writable")
+            if not auth.ready():
+                raise RuntimeError("authentication state is not writable")
+            if S.openvino_model_dir and live_enabled:
+                await asyncio.to_thread(webcam_detector.prepare)
+            if S.scene_dir:
+                from ..perception.scene_models import SceneModels
+
+                state["scene"] = await asyncio.to_thread(
+                    SceneModels, S.scene_dir, production=is_production, eye_provider=S.scene_eye
+                )
+            worker = asyncio.create_task(delivery_worker())
             yield
         finally:
-            tasks = list(state["tasks"].values())
-            for sid in list(state["tasks"]):
-                _stop(sid, "system", "shutdown")
-            worker.cancel()
-            await asyncio.gather(worker, *tasks, return_exceptions=True)
-            await asyncio.to_thread(state["webcam"].stop)
+            try:
+                if worker is not None:
+                    tasks = list(state["tasks"].values())
+                    for sid in list(state["tasks"]):
+                        _stop(sid, "system", "shutdown")
+                    worker.cancel()
+                    await asyncio.gather(worker, *tasks, return_exceptions=True)
+                await asyncio.to_thread(state["webcam"].stop)
+            finally:
+                try:
+                    auth.close()
+                finally:
+                    try:
+                        shelf_accounts.close()
+                    finally:
+                        try:
+                            shelf_catalog.close()
+                        finally:
+                            if state["sarvam_http_client"] is not None:
+                                await state["sarvam_http_client"].aclose()
 
     app = FastAPI(
         title="SightLine API",
@@ -241,7 +559,15 @@ def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.ctx = dict(
-        auth=auth, audit=audit, consents=consents, hub=hub, secrets=secrets, state=state, S=S
+        auth=auth,
+        audit=audit,
+        consents=consents,
+        hub=hub,
+        secrets=secrets,
+        state=state,
+        shelf_accounts=shelf_accounts,
+        shelf_catalog=shelf_catalog,
+        S=S,
     )
 
     install_live(app, auth, audit, state, webcam_detector, live_enabled)
@@ -306,10 +632,548 @@ def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
                 raise HTTPException(401, "missing bearer token")
             try:
                 return auth.verify(authorization.split(" ", 1)[1], scope)
+            except AuthUnavailable as e:
+                raise HTTPException(503, "Authentication state unavailable") from e
             except AuthError as e:
                 raise HTTPException(401 if "scope" not in str(e) else 403, str(e))
 
         return dep
+
+    def shelf_identity(who: dict) -> tuple[str, str]:
+        issuer = who.get("identity_issuer")
+        if not isinstance(issuer, str) or not issuer:
+            issuer = "sightline-dev"
+        subject = who["sub"]
+        return issuer, subject
+
+    def shelf_global_admin(who: dict) -> bool:
+        scopes = who.get("scopes", [])
+        return isinstance(scopes, list) and "admin" in scopes
+
+    def require_shelf_role(
+        organization_id: str,
+        who: dict,
+        *,
+        writable: bool,
+    ) -> tuple[str, str]:
+        issuer, subject = shelf_identity(who)
+        role = shelf_accounts.membership(
+            organization_id,
+            issuer,
+            subject,
+        )
+        if role is None:
+            raise HTTPException(403, "Organization membership required")
+        if writable and role not in ("owner", "admin", "researcher"):
+            raise HTTPException(403, "Researcher or higher role required")
+        return issuer, subject
+
+    @app.post("/v2/auth/revoke")
+    def revoke_token(c: TokenRevocationIn, who=Depends(principal("admin"))):
+        try:
+            claims = auth.revoke(c.token)
+        except AuthUnavailable as exc:
+            raise HTTPException(503, "Authentication state unavailable") from exc
+        except AuthError as exc:
+            raise HTTPException(422, "token must be valid and unexpired") from exc
+        audit.append(
+            who["sub"],
+            "auth.token_revoke",
+            {"jti_sha256": hashlib.sha256(claims["jti"].encode("utf-8")).hexdigest()},
+        )
+        return {"revoked": True}
+
+    @app.post("/v2/shelf/organizations", status_code=201)
+    def create_shelf_organization(
+        body: ShelfOrganizationCreateIn,
+        who=Depends(principal("shelf:write")),
+    ):
+        issuer, subject = shelf_identity(who)
+        try:
+            organization = shelf_accounts.create_organization(
+                body.slug,
+                body.name,
+                issuer,
+                subject,
+            )
+        except ShelfAccountStoreError as exc:
+            raise HTTPException(409 if "exists" in str(exc) else 503, str(exc)) from exc
+        audit.append(
+            subject,
+            "shelf.organization.create",
+            {
+                "organization_id": organization.id,
+                "slug": organization.slug,
+            },
+        )
+        return {
+            "id": organization.id,
+            "slug": organization.slug,
+            "name": organization.name,
+            "role": organization.role,
+        }
+
+    @app.get("/v2/shelf/organizations")
+    def list_shelf_organizations(who=Depends(principal("shelf:read"))):
+        issuer, subject = shelf_identity(who)
+        try:
+            organizations = (
+                shelf_accounts.list_all_organizations()
+                if shelf_global_admin(who)
+                else shelf_accounts.list_organizations(issuer, subject)
+            )
+        except ShelfAccountStoreError as exc:
+            raise HTTPException(503, "Shelf account storage is unavailable") from exc
+        return {
+            "organizations": [
+                {
+                    "id": organization.id,
+                    "slug": organization.slug,
+                    "name": organization.name,
+                    "role": organization.role,
+                }
+                for organization in organizations
+            ]
+        }
+
+    @app.get("/v2/shelf/organizations/{organization_id}")
+    def get_shelf_organization(
+        organization_id: StreamID,
+        who=Depends(principal("shelf:read")),
+    ):
+        issuer, subject = shelf_identity(who)
+        try:
+            if shelf_global_admin(who):
+                organization = shelf_accounts.get_organization_by_id(organization_id)
+            else:
+                organization = shelf_accounts.get_organization(
+                    organization_id,
+                    issuer,
+                    subject,
+                )
+            if organization is None:
+                raise HTTPException(404, "Organization not found")
+        except ShelfAccountStoreError as exc:
+            raise HTTPException(503, "Shelf account storage is unavailable") from exc
+        return {
+            "id": organization.id,
+            "slug": organization.slug,
+            "name": organization.name,
+            "role": organization.role,
+        }
+
+    @app.get("/v2/shelf/organizations/{organization_id}/members")
+    def list_shelf_members(
+        organization_id: StreamID,
+        who=Depends(principal("shelf:read")),
+    ):
+        issuer, subject = shelf_identity(who)
+        try:
+            role = shelf_accounts.membership(
+                organization_id,
+                issuer,
+                subject,
+            )
+            if role is None and not shelf_global_admin(who):
+                raise HTTPException(403, "Organization membership required")
+            members = shelf_accounts.list_members(organization_id)
+        except HTTPException:
+            raise
+        except ShelfAccountStoreError as exc:
+            raise HTTPException(503, "Shelf account storage is unavailable") from exc
+        return {
+            "members": [
+                {
+                    "identity_issuer": member.identity_issuer,
+                    "identity_subject": member.identity_subject,
+                    "role": member.role,
+                    "display_name": member.display_name,
+                }
+                for member in members
+            ]
+        }
+
+    @app.post(
+        "/v2/shelf/organizations/{organization_id}/members",
+        status_code=201,
+    )
+    def add_shelf_member(
+        organization_id: StreamID,
+        body: ShelfOrganizationMemberIn,
+        who=Depends(principal("shelf:write")),
+    ):
+        issuer, subject = shelf_identity(who)
+        try:
+            current_role = shelf_accounts.membership(
+                organization_id,
+                issuer,
+                subject,
+            )
+            if current_role not in ("owner", "admin") and not shelf_global_admin(who):
+                raise HTTPException(
+                    403,
+                    "Organization owner or admin role required",
+                )
+            member = shelf_accounts.add_member(
+                organization_id,
+                body.identity_issuer,
+                body.identity_subject,
+                body.role,
+                body.display_name,
+            )
+        except HTTPException:
+            raise
+        except ShelfAccountStoreError as exc:
+            raise HTTPException(503, "Shelf account storage is unavailable") from exc
+        audit.append(
+            subject,
+            "shelf.organization.member_add",
+            {
+                "organization_id": organization_id,
+                "identity_issuer": member.identity_issuer,
+                "identity_subject": member.identity_subject,
+                "role": member.role,
+            },
+        )
+        return {
+            "organization_id": member.organization_id,
+            "identity_issuer": member.identity_issuer,
+            "identity_subject": member.identity_subject,
+            "role": member.role,
+            "display_name": member.display_name,
+        }
+
+    @app.delete(
+        "/v2/shelf/organizations/{organization_id}/members/{identity_subject}",
+    )
+    def remove_shelf_member(
+        organization_id: StreamID,
+        identity_subject: str,
+        who=Depends(principal("shelf:write")),
+        identity_issuer: str = "sightline-dev",
+    ):
+        issuer, subject = shelf_identity(who)
+        try:
+            current_role = shelf_accounts.membership(
+                organization_id,
+                issuer,
+                subject,
+            )
+            if current_role not in ("owner", "admin") and not shelf_global_admin(who):
+                raise HTTPException(
+                    403,
+                    "Organization owner or admin role required",
+                )
+            removed = shelf_accounts.remove_member(
+                organization_id,
+                identity_issuer,
+                identity_subject,
+            )
+            if not removed:
+                raise HTTPException(404, "Organization member not found")
+        except HTTPException:
+            raise
+        except ShelfAccountStoreError as exc:
+            status = 409 if "retain at least one owner" in str(exc) else 503
+            raise HTTPException(status, str(exc)) from exc
+        audit.append(
+            subject,
+            "shelf.organization.member_remove",
+            {
+                "organization_id": organization_id,
+                "identity_issuer": identity_issuer,
+                "identity_subject": identity_subject,
+            },
+        )
+        return {"removed": True}
+
+    def shelf_study_json(study, products=None):
+        result = {
+            "id": study.id,
+            "organization_id": study.organization_id,
+            "name": study.name,
+            "status": study.status,
+            "quality_policy": study.quality_policy,
+        }
+        if products is not None:
+            result["products"] = [
+                {
+                    "product_id": item.product_id,
+                    "position": item.position,
+                    "name": item.name,
+                    "brand": item.brand,
+                }
+                for item in products
+            ]
+        return result
+
+    def shelf_product_json(product):
+        return {
+            "id": product.id,
+            "organization_id": product.organization_id,
+            "name": product.name,
+            "brand": product.brand,
+            "metadata": product.metadata,
+            "image_object_key": product.image_object_key,
+            "image_sha256": product.image_sha256,
+        }
+
+    @app.post("/v2/shelf/organizations/{organization_id}/studies", status_code=201)
+    def create_shelf_study(
+        organization_id: StreamID,
+        body: ShelfStudyCreateIn,
+        who=Depends(principal("shelf:write")),
+    ):
+        require_shelf_role(organization_id, who, writable=True)
+        try:
+            policy = GazeQualityPolicy.model_validate(body.quality_policy)
+            study = shelf_catalog.create_study(
+                organization_id,
+                body.name,
+                policy.model_dump(),
+            )
+        except ValidationError as exc:
+            raise HTTPException(422, "Invalid Shelf quality policy") from exc
+        except ShelfCatalogError as exc:
+            raise HTTPException(503, "Shelf catalog storage is unavailable") from exc
+        audit.append(
+            who["sub"],
+            "shelf.study.create",
+            {
+                "organization_id": organization_id,
+                "study_id": study.id,
+            },
+        )
+        return shelf_study_json(study)
+
+    @app.get("/v2/shelf/organizations/{organization_id}/studies")
+    def list_shelf_studies(
+        organization_id: StreamID,
+        who=Depends(principal("shelf:read")),
+    ):
+        require_shelf_role(organization_id, who, writable=False)
+        try:
+            studies = shelf_catalog.list_studies(organization_id)
+        except ShelfCatalogError as exc:
+            raise HTTPException(503, "Shelf catalog storage is unavailable") from exc
+        return {"studies": [shelf_study_json(study) for study in studies]}
+
+    @app.get(
+        "/v2/shelf/organizations/{organization_id}/studies/{study_id}",
+    )
+    def get_shelf_study(
+        organization_id: StreamID,
+        study_id: StreamID,
+        who=Depends(principal("shelf:read")),
+    ):
+        require_shelf_role(organization_id, who, writable=False)
+        try:
+            study = shelf_catalog.get_study(organization_id, study_id)
+            if study is None:
+                raise HTTPException(404, "Study not found")
+            products = shelf_catalog.list_study_products(
+                organization_id,
+                study_id,
+            )
+        except HTTPException:
+            raise
+        except ShelfCatalogNotFound as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ShelfCatalogError as exc:
+            raise HTTPException(503, "Shelf catalog storage is unavailable") from exc
+        return shelf_study_json(study, products)
+
+    @app.patch(
+        "/v2/shelf/organizations/{organization_id}/studies/{study_id}",
+    )
+    def update_shelf_study(
+        organization_id: StreamID,
+        study_id: StreamID,
+        body: ShelfStudyUpdateIn,
+        who=Depends(principal("shelf:write")),
+    ):
+        require_shelf_role(organization_id, who, writable=True)
+        try:
+            policy = (
+                GazeQualityPolicy.model_validate(body.quality_policy).model_dump()
+                if body.quality_policy is not None
+                else None
+            )
+            study = shelf_catalog.update_study(
+                organization_id,
+                study_id,
+                name=body.name,
+                status=body.status,
+                quality_policy=policy,
+            )
+        except ValidationError as exc:
+            raise HTTPException(422, "Invalid Shelf quality policy") from exc
+        except ShelfCatalogNotFound as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ShelfCatalogConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except ShelfCatalogError as exc:
+            raise HTTPException(503, "Shelf catalog storage is unavailable") from exc
+        audit.append(
+            who["sub"],
+            "shelf.study.update",
+            {
+                "organization_id": organization_id,
+                "study_id": study.id,
+                "status": study.status,
+            },
+        )
+        return shelf_study_json(study)
+
+    @app.post(
+        "/v2/shelf/organizations/{organization_id}/products",
+        status_code=201,
+    )
+    def create_shelf_product(
+        organization_id: StreamID,
+        body: ShelfProductCreateIn,
+        who=Depends(principal("shelf:write")),
+    ):
+        require_shelf_role(organization_id, who, writable=True)
+        try:
+            product = shelf_catalog.create_product(
+                organization_id,
+                body.name,
+                body.brand,
+                body.metadata,
+                body.image_object_key,
+                body.image_sha256,
+            )
+        except ShelfCatalogError as exc:
+            raise HTTPException(503, "Shelf catalog storage is unavailable") from exc
+        audit.append(
+            who["sub"],
+            "shelf.product.create",
+            {
+                "organization_id": organization_id,
+                "product_id": product.id,
+            },
+        )
+        return shelf_product_json(product)
+
+    @app.get("/v2/shelf/organizations/{organization_id}/products")
+    def list_shelf_products(
+        organization_id: StreamID,
+        who=Depends(principal("shelf:read")),
+    ):
+        require_shelf_role(organization_id, who, writable=False)
+        try:
+            products = shelf_catalog.list_products(organization_id)
+        except ShelfCatalogError as exc:
+            raise HTTPException(503, "Shelf catalog storage is unavailable") from exc
+        return {"products": [shelf_product_json(product) for product in products]}
+
+    @app.get(
+        "/v2/shelf/organizations/{organization_id}/products/{product_id}",
+    )
+    def get_shelf_product(
+        organization_id: StreamID,
+        product_id: StreamID,
+        who=Depends(principal("shelf:read")),
+    ):
+        require_shelf_role(organization_id, who, writable=False)
+        try:
+            product = shelf_catalog.get_product(organization_id, product_id)
+            if product is None:
+                raise HTTPException(404, "Product not found")
+        except HTTPException:
+            raise
+        except ShelfCatalogError as exc:
+            raise HTTPException(503, "Shelf catalog storage is unavailable") from exc
+        return shelf_product_json(product)
+
+    @app.post(
+        "/v2/shelf/organizations/{organization_id}/studies/{study_id}/products",
+        status_code=201,
+    )
+    def associate_shelf_product(
+        organization_id: StreamID,
+        study_id: StreamID,
+        body: ShelfStudyProductIn,
+        who=Depends(principal("shelf:write")),
+    ):
+        require_shelf_role(organization_id, who, writable=True)
+        try:
+            association = shelf_catalog.associate_product(
+                organization_id,
+                study_id,
+                body.product_id,
+                body.position,
+            )
+        except ShelfCatalogNotFound as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ShelfCatalogConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except ShelfCatalogError as exc:
+            raise HTTPException(503, "Shelf catalog storage is unavailable") from exc
+        audit.append(
+            who["sub"],
+            "shelf.study.product_associate",
+            {
+                "organization_id": organization_id,
+                "study_id": study_id,
+                "product_id": body.product_id,
+                "position": body.position,
+            },
+        )
+        return {
+            "study_id": association.study_id,
+            "product_id": association.product_id,
+            "position": association.position,
+            "name": association.name,
+            "brand": association.brand,
+        }
+
+    @app.delete(
+        "/v2/shelf/organizations/{organization_id}/studies/{study_id}/products/{product_id}",
+    )
+    def disassociate_shelf_product(
+        organization_id: StreamID,
+        study_id: StreamID,
+        product_id: StreamID,
+        who=Depends(principal("shelf:write")),
+    ):
+        require_shelf_role(organization_id, who, writable=True)
+        try:
+            removed = shelf_catalog.disassociate_product(
+                organization_id,
+                study_id,
+                product_id,
+            )
+            if not removed:
+                raise HTTPException(404, "Study product association not found")
+        except HTTPException:
+            raise
+        except ShelfCatalogError as exc:
+            raise HTTPException(503, "Shelf catalog storage is unavailable") from exc
+        audit.append(
+            who["sub"],
+            "shelf.study.product_disassociate",
+            {
+                "organization_id": organization_id,
+                "study_id": study_id,
+                "product_id": product_id,
+            },
+        )
+        return {"removed": True}
+
+    def local_request(client) -> bool:
+        return client is not None and client.host in {"127.0.0.1", "::1", "testclient"}
+
+    def overlay_room(code: str | None):
+        if not isinstance(code, str) or len(code) > 128:
+            return None, None
+        key = hashlib.sha256(code.encode("utf-8")).hexdigest()
+        room = state["overlay_rooms"].get(key)
+        if not room or room["expires_at"] <= time.monotonic() or room["ended"]:
+            state["overlay_rooms"].pop(key, None)
+            return key, None
+        return key, room
 
     # ------------------------------------------------------------------ health
     @app.get("/healthz")
@@ -320,6 +1184,12 @@ def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
     def readyz():
         if not audit.ready():
             raise HTTPException(503, "audit unavailable")
+        if not auth.ready():
+            raise HTTPException(503, "authentication state unavailable")
+        if S.shelf_database_url and not shelf_accounts.ready():
+            raise HTTPException(503, "Shelf account storage unavailable")
+        if S.shelf_database_url and not shelf_catalog.ready():
+            raise HTTPException(503, "Shelf catalog storage unavailable")
         return {"status": "ready", "live_input": live_enabled, "attribution": False}
 
     @app.get("/v2/system/health", dependencies=[Depends(principal("stream:read"))])
@@ -354,11 +1224,30 @@ def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
                 "components": list(COMPONENTS) if "scene" in state else [],
             },
             "video_batch": S.enable_video_batch,
+            "activity_explanation": {
+                "enabled": sarvam_enabled,
+                "configured": bool(S.sarvam_api_key),
+                "reason": sarvam_unavailable_reason(),
+                "provider": "Sarvam AI" if sarvam_enabled else None,
+                "model": "sarvam-105b-conversations" if sarvam_enabled else None,
+                "camera_frames_sent": False,
+            },
+            "scene_explanation": {
+                "enabled": sarvam_enabled,
+                "configured": bool(S.sarvam_api_key),
+                "reason": sarvam_unavailable_reason(),
+                "provider": "Sarvam AI" if sarvam_enabled else None,
+                "model": "glm5.3-flash" if sarvam_enabled else None,
+                "requires_explicit_confirmation": True,
+                "camera_frames_sent_per_request": 1,
+            },
             "browser_input": {
                 "enabled": live_enabled,
                 "gaze": live_enabled and webcam_gaze,
+                "iris": live_enabled and getattr(webcam_detector, "iris_enabled", False),
                 "sources": ["camera", "video"] if live_enabled else [],
             },
+            "obs_overlay": not is_production and live_enabled and webcam_gaze,
             "gaze_inference": {
                 "status": "experimental_local_model" if webcam_gaze else "unavailable",
                 "reason": (
@@ -369,8 +1258,8 @@ def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
                 ),
             },
             "stream_pipeline": {
-                "status": "synthetic_demo_only",
-                "enabled": not is_production,
+                "status": "test_only" if synthetic_tools_enabled else "unavailable",
+                "enabled": synthetic_tools_enabled,
             },
             "webcam": {
                 "enabled": not is_production,
@@ -381,6 +1270,77 @@ def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
                 "max_frame_size_px": [640, 480],
             },
         }
+
+    @app.post("/v2/activity/explain")
+    async def explain_live_activity(c: ActivityExplainIn, who=Depends(principal("stream:write"))):
+        unavailable_reason = sarvam_unavailable_reason()
+        if unavailable_reason:
+            raise HTTPException(503, unavailable_reason)
+        await reserve_sarvam_request()
+        try:
+            try:
+                audit.append(
+                    who["sub"],
+                    "activity.sarvam_explain",
+                    {"event_count": len(c.events), "camera_frames_sent": 0},
+                )
+            except OSError as exc:
+                raise HTTPException(
+                    503, "Audit storage unavailable; no activity was sent"
+                ) from exc
+
+            client = await get_sarvam_client()
+            events = [event.model_dump() for event in c.events]
+            try:
+                summary = await summarize_activity(client, events)
+            except SarvamCallError as exc:
+                raise sarvam_http_error(exc) from exc
+            return {
+                "summary": summary,
+                "model": "sarvam-105b-conversations",
+                "camera_frames_sent": 0,
+            }
+        finally:
+            await release_sarvam_request()
+
+    @app.post("/v2/scene/explain")
+    async def explain_live_scene(c: SceneExplainIn, who=Depends(principal("stream:write"))):
+        unavailable_reason = sarvam_unavailable_reason()
+        if unavailable_reason:
+            raise HTTPException(503, unavailable_reason)
+        image_bytes, width, height = _decode_scene_image(c.image_data_url)
+        client = await get_sarvam_client()
+        await reserve_sarvam_request()
+        try:
+            try:
+                audit.append(
+                    who["sub"],
+                    "scene.sarvam_explain",
+                    {
+                        "model": "glm5.3-flash",
+                        "image_bytes": len(image_bytes),
+                        "image_size_px": [width, height],
+                        "camera_frames_sent": 1,
+                        "sightline_stored_frames": 0,
+                    },
+                )
+            except OSError as exc:
+                raise HTTPException(
+                    503, "Audit storage unavailable; no image was sent"
+                ) from exc
+
+            try:
+                result = await summarize_scene(client, c.image_data_url)
+            except SarvamCallError as exc:
+                raise sarvam_http_error(exc) from exc
+            return {
+                **result,
+                "model": "glm5.3-flash",
+                "camera_frames_sent": 1,
+                "sightline_stored_frames": 0,
+            }
+        finally:
+            await release_sarvam_request()
 
     @app.post("/v2/webcam/start")
     async def start_webcam(request: Request, who=Depends(principal("stream:write"))):
@@ -420,11 +1380,170 @@ def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
             raise HTTPException(409, "a local gaze model is required for pointer calibration")
         points = [(point.yaw_deg, point.pitch_deg, point.target_x, point.target_y) for point in c.points]
         try:
-            calibration = fit_gaze_calibration(points)
+            calibration = fit_gaze_calibration(points, model_type=c.model_type)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-        audit.append(who["sub"], "webcam.gaze_calibration", {"points": len(points)})
+        audit.append(
+            who["sub"],
+            "webcam.gaze_calibration",
+            {"points": len(points), "model_type": c.model_type},
+        )
         return calibration.to_dict()
+
+    @app.post("/v2/webcam/obs-overlay")
+    async def create_obs_overlay(request: Request, who=Depends(principal("stream:write"))):
+        if is_production or not local_request(request.client) or not live_enabled or not state["webcam"].gaze_enabled:
+            raise HTTPException(404, "OBS overlay is available only for local gaze sessions")
+        if request.url.hostname not in {"127.0.0.1", "::1", "localhost", "testserver"}:
+            raise HTTPException(403, "OBS overlay links must use a loopback host")
+        now = time.monotonic()
+        for key, room in list(state["overlay_rooms"].items()):
+            if room["expires_at"] <= now or room["ended"]:
+                state["overlay_rooms"].pop(key, None)
+        if len(state["overlay_rooms"]) >= 8:
+            raise HTTPException(429, "Too many active OBS overlays")
+        code = token_urlsafe(32)
+        key = hashlib.sha256(code.encode("utf-8")).hexdigest()
+        audit.append(who["sub"], "webcam.obs_overlay.create", {"expires_in_s": 600})
+        state["overlay_rooms"][key] = {
+            "owner": who["sub"],
+            "expires_at": now + 600,
+            "control": None,
+            "viewer": None,
+            "latest": {"type": "hidden"},
+            "ended": False,
+        }
+        base = str(request.base_url).rstrip("/")
+        return {
+            "code": code,
+            "url": f"{base}/overlay?key={code}",
+            "expires_in_s": 600,
+        }
+
+    @app.websocket("/v2/live/obs-overlay/control")
+    async def obs_overlay_control(ws: WebSocket):
+        if not local_request(ws.client):
+            await ws.close(4403)
+            return
+        token = credentials(ws)
+        try:
+            claims = auth.verify(token, "stream:write")
+        except AuthUnavailable:
+            await ws.close(1013)
+            return
+        except AuthError:
+            await ws.close(4401)
+            return
+        protocols = [item.strip() for item in ws.headers.get("sec-websocket-protocol", "").split(",")]
+        await ws.accept(subprotocol="sightline.v1" if "sightline.v1" in protocols else None)
+        key = None
+        room = None
+        try:
+            setup = await asyncio.wait_for(ws.receive_json(), 10)
+            if not isinstance(setup, dict) or set(setup) != {"code"}:
+                await ws.close(4400)
+                return
+            key, room = overlay_room(setup.get("code"))
+            if not room or room["owner"] != claims["sub"]:
+                await ws.close(4403)
+                return
+            if room["control"] is not None:
+                await ws.close(4429)
+                return
+            room["control"] = ws
+            audit.append(claims["sub"], "webcam.obs_overlay.connect", {})
+            await ws.send_json({"ready": True})
+            while True:
+                auth.verify(token, "stream:write")
+                message = await asyncio.wait_for(ws.receive_json(), 15)
+                auth.verify(token, "stream:write")
+                if overlay_room(setup["code"])[1] is not room:
+                    await ws.close(4408)
+                    return
+                if message == {"type": "ping"}:
+                    continue
+                if not isinstance(message, dict):
+                    await ws.close(4400)
+                    return
+                if message == {"type": "hidden"}:
+                    update = {"type": "hidden"}
+                elif (
+                    set(message) == {"type", "x", "y"}
+                    and message["type"] == "point"
+                    and all(
+                        isinstance(message[axis], (int, float))
+                        and not isinstance(message[axis], bool)
+                        and np.isfinite(message[axis])
+                        and 0 <= message[axis] <= 1
+                        for axis in ("x", "y")
+                    )
+                ):
+                    update = {"type": "point", "x": float(message["x"]), "y": float(message["y"])}
+                else:
+                    await ws.close(4400)
+                    return
+                room["latest"] = update
+                if room["viewer"] is not None:
+                    try:
+                        await room["viewer"].send_json(update)
+                    except RuntimeError:
+                        room["viewer"] = None
+        except WebSocketDisconnect:
+            pass
+        except asyncio.TimeoutError:
+            await ws.close(4408)
+        except AuthUnavailable:
+            await ws.close(1013)
+        except AuthError:
+            await ws.close(4401)
+        except (KeyError, ValueError):
+            await ws.close(4400)
+        finally:
+            if room is not None and room.get("control") is ws:
+                room["control"] = None
+                room["ended"] = True
+                if key is not None:
+                    state["overlay_rooms"].pop(key, None)
+                viewer = room.get("viewer")
+                if viewer is not None:
+                    try:
+                        await viewer.send_json({"type": "hidden"})
+                        await viewer.close(4408)
+                    except RuntimeError:
+                        pass
+                    room["viewer"] = None
+
+    @app.websocket("/v2/live/obs-overlay/view")
+    async def obs_overlay_view(ws: WebSocket):
+        if not local_request(ws.client):
+            await ws.close(4403)
+            return
+        key, room = overlay_room(ws.query_params.get("key"))
+        if room is None:
+            await ws.close(4403)
+            return
+        if room["viewer"] is not None:
+            await ws.close(4429)
+            return
+        await ws.accept()
+        room["viewer"] = ws
+        try:
+            await ws.send_json({"ready": True})
+            await ws.send_json(room["latest"])
+            while True:
+                if overlay_room(ws.query_params.get("key"))[1] is not room:
+                    await ws.close(4408)
+                    return
+                if await asyncio.wait_for(ws.receive_text(), 30) != "ping":
+                    await ws.close(4400)
+                    return
+        except WebSocketDisconnect:
+            pass
+        except asyncio.TimeoutError:
+            await ws.close(4408)
+        finally:
+            if room.get("viewer") is ws:
+                room["viewer"] = None
 
     @app.post("/v2/webcam/stop")
     async def stop_webcam(who=Depends(principal("stream:write"))):
@@ -469,6 +1588,10 @@ def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
     # ------------------------------------------------------------------ consent / calibration
     @app.post("/v2/consent", status_code=201)
     async def register_consent(c: ConsentIn, who=Depends(principal("admin"))):
+        if is_production:
+            raise HTTPException(503, "verifiable parental consent provider is not configured")
+        if not synthetic_tools_enabled:
+            raise HTTPException(404, "test consent tools are disabled")
         try:
             consents.register(c.ref_id, c.stream_id, c.expires_at)
         except ConsentError as e:
@@ -482,6 +1605,8 @@ def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
 
     @app.delete("/v2/consent/{ref_id}")
     async def revoke_consent(ref_id: str, who=Depends(principal("admin"))):
+        if not synthetic_tools_enabled:
+            raise HTTPException(404, "test consent tools are disabled")
         consents.revoke(ref_id)
         audit.append(who["sub"], "consent.revoke", {"ref_id": ref_id})
         for sid, st in state["streams"].items():  # revoked consent stops a running minor stream
@@ -523,6 +1648,8 @@ def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
         elif c.K is not None and c.reproj_error_px is not None:
             if is_production:
                 raise HTTPException(422, "production calibration requires observed board correspondences")
+            if not synthetic_tools_enabled:
+                raise HTTPException(404, "manual calibration inputs are test-only")
             if (
                 len(c.K) != 3
                 or any(len(row) != 3 for row in c.K)
@@ -556,9 +1683,10 @@ def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
     # ------------------------------------------------------------------ streams
     @app.post("/v2/streams", status_code=201)
     async def create_stream(cfg: StreamCreate, who=Depends(principal("stream:write"))):
-        if is_production:
+        if not synthetic_tools_enabled:
             raise HTTPException(
-                503, "synthetic streams disabled; use /v2/live/gaze for experimental direction"
+                503 if is_production else 404,
+                "synthetic streams are disabled; use /v2/live/gaze for experimental direction",
             )
         if cfg.stream_id in state["streams"]:
             existing = state["streams"][cfg.stream_id]
@@ -641,10 +1769,8 @@ def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
 
     @app.post("/v2/streams/{sid}/start")
     async def start_stream(sid: str, who=Depends(principal("stream:write"))):
-        if is_production:
-            raise HTTPException(
-                503, "real gaze inference is not configured; stream execution is unavailable"
-            )
+        if not synthetic_tools_enabled:
+            raise HTTPException(503 if is_production else 404, "synthetic streams are disabled")
         st = state["streams"].get(sid)
         if not st:
             raise HTTPException(404, "unknown stream")
@@ -670,14 +1796,14 @@ def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
 
     @app.post("/v2/streams/{sid}/stop")
     async def stop_stream(sid: str, who=Depends(principal("stream:write"))):
-        if sid not in state["streams"]:
+        if not synthetic_tools_enabled or sid not in state["streams"]:
             raise HTTPException(404, "unknown stream")
         _stop(sid, who["sub"])
         return {"stream_id": sid, "state": "stopped"}
 
     @app.post("/v2/dev/degradation/{sid}")
     async def simulate_tier(sid: str, m: TierSim, who=Depends(principal("admin"))):
-        if is_production:
+        if not synthetic_tools_enabled:
             raise HTTPException(404, "development-only endpoint")
         if sid not in state["streams"]:
             raise HTTPException(404, "unknown stream")
@@ -689,10 +1815,13 @@ def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
         tok = credentials(ws, S.allow_query_token)
         try:
             claims = auth.verify(tok or "", "stream:read")
+        except AuthUnavailable:
+            await ws.close(code=1013)
+            return
         except AuthError:
             await ws.close(code=4401)
             return
-        if sid not in state["streams"]:
+        if not synthetic_tools_enabled or sid not in state["streams"]:
             await ws.close(code=4404)
             return
         if len(hub.subs.get(sid, ())) >= 16:
@@ -721,6 +1850,8 @@ def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
                     await ws.close(1000)
                     return
                 await asyncio.wait_for(ws.send_text(msg), 5)
+        except AuthUnavailable:
+            await ws.close(1013)
         except AuthError:
             await ws.close(4401)
         except (WebSocketDisconnect, RuntimeError, asyncio.TimeoutError):
@@ -827,7 +1958,10 @@ def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
                     raise HTTPException(403, "Confirmed adult notice required")
 
                 def active():
-                    return who["exp"] > time.time() and who["jti"] not in auth.revoked
+                    try:
+                        return who["exp"] > time.time() and not auth.is_revoked(who["jti"])
+                    except AuthUnavailable:
+                        return False
 
                 source = "mp4_direction"
                 audit.append(who["sub"], "batch.decode", {"job": jid})
@@ -846,6 +1980,8 @@ def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
             elif content_type == "application/json":
                 if is_production:
                     raise HTTPException(503, "synthetic batch jobs are disabled in production")
+                if not synthetic_tools_enabled:
+                    raise HTTPException(404, "synthetic batch tools are disabled")
                 try:
                     spec = BatchSpec.model_validate_json(await request.body())
                 except ValidationError:
@@ -885,6 +2021,54 @@ def create_app(settings: Settings | None = None, post_fn=None) -> FastAPI:
         del state["jobs"][jid]
         audit.append(who["sub"], "batch.purge", {"job": jid})
         return {"deleted": True}
+
+    from ..shelf.fieldwork import install_fieldwork
+    install_fieldwork(app, S.shelf_database_url, principal, require_shelf_role)
+
+    @app.get("/v2/shelf/browser-runtime/status")
+    def shelf_browser_runtime_status():
+        if not S.browser_runtime_manifest_path:
+            return {
+                "available": False,
+                "reason": "No cleared browser/WASM runtime manifest is configured",
+                "runtime_type": None,
+                "model_id": None,
+                "model_version": None,
+            }
+        try:
+            manifest, _ = validate_browser_runtime(S.browser_runtime_manifest_path)
+        except BrowserRuntimeError as exc:
+            return {
+                "available": False,
+                "reason": str(exc),
+                "runtime_type": None,
+                "model_id": None,
+                "model_version": None,
+            }
+        return {
+            "available": True,
+            "reason": "Cleared browser/WASM runtime verified",
+            "runtime_type": manifest.runtime_type,
+            "model_id": manifest.model_id,
+            "model_version": manifest.model_version,
+        }
+
+    @app.get("/shelf/participant")
+    def shelf_participant_page():
+        return FileResponse(DASH / "shelf-participant.html")
+
+    @app.get("/shelf")
+    def shelf_operator_page():
+        return FileResponse(DASH / "shelf.html")
+
+    @app.get("/overlay")
+    def obs_overlay(request: Request):
+        if is_production or not local_request(request.client):
+            raise HTTPException(404, "OBS overlay is available only on the local development server")
+        return FileResponse(
+            DASH / "overlay.html",
+            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+        )
 
     @app.get("/")
     def index():

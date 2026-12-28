@@ -1,0 +1,38 @@
+{
+  "release": "creative-cpu-5",
+  "bundle": "creative-cpu-3",
+  "models": [
+    {
+      "name": "whisper-cpp",
+      "status": "external_unbundled",
+      "license": "MIT",
+      "weights_status": "operator_supplied",
+      "sha256": null,
+      "release_decision": "observe_only"
+    },
+    {
+      "name": "tesseract",
+      "status": "external_system_dependency",
+      "license": "Apache-2.0",
+      "weights_status": "trained_data_operator_supplied",
+      "sha256": null,
+      "release_decision": "observe_only"
+    },
+    {
+      "name": "opencv-orb",
+      "status": "bundled_library",
+      "license": "Apache-2.0",
+      "weights_status": "none",
+      "sha256": null,
+      "release_decision": "observe_only"
+    },
+    {
+      "name": "experimental-lip-sync",
+      "status": "heuristic_no_trained_weights",
+      "license": "internal",
+      "weights_status": "none",
+      "sha256": null,
+      "release_decision": "observe_only"
+    }
+  ]
+}

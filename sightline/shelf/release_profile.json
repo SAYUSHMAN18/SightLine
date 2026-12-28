@@ -1,0 +1,54 @@
+{
+  "profile_id": "sightline-shelf-cpu",
+  "profile_version": "0.2.0",
+  "release_state": "behavioral-pilot",
+  "production_ready": false,
+  "dependency_manifest": {
+    "path": "requirements-shelf.txt",
+    "scope": "measurement contract and stateless analytics core only"
+  },
+  "database_migration_manifest": {
+    "path": "requirements-shelf-db.txt",
+    "scope": "standalone PostgreSQL migration CLI"
+  },
+  "runtime": {
+    "gpu_required": false,
+    "camera_frame_uploads_allowed": false,
+    "inference_location": "optional browser-local CPU calibration experiment and native CPU reference"
+  },
+  "implemented": [
+    "versioned gaze event contract 1.0",
+    "runtime-neutral async tracker protocol with frame-event identity validation",
+    "policy-driven adaptive inference scheduler with bounded rate and single-flight protection",
+    "versioned PostgreSQL core schema and checksum-verified migration runner",
+    "organization and membership account APIs with owner/admin/researcher/viewer roles",
+    "tenant-scoped study and product catalog APIs",
+    "virtual shelf and participant UI with four-package package-art rendering",
+    "automatic 2x2 Shelf AOI generation and persistent participant click collection",
+    "balanced original/redesign experiment assignment",
+    "comparative revision and participant behavior report",
+    "study-policy-driven gaze quality classification",
+    "conservative normalized-AOI dwell calculation",
+    "tenant-scoped study and product catalog with private package artwork",
+    "immutable invitation snapshots, adult consent, randomized original and redesign assignments",
+    "four-product browser study, withdrawal and printable behavioral comparisons",
+    "CPU browser calibration experiment and held-out native CPU tracker adapter",
+    "governed real-benchmark manifest and checksum validator",
+    "fail-closed browser/WASM runtime manifest and audit status"
+  ],
+  "release_blockers": [
+    "consented and licensed repeatable real benchmark dataset",
+    "independently verifiable consent, license, and model-review evidence",
+    "cleared browser/WASM gaze model and runtime",
+    "real participant accuracy, layout and device coverage",
+    "remote authentication and recruitment",
+    "production load, retention, deletion, backup and restore exercises",
+    "independent privacy and measurement review",
+    "validated automatic eye tracking and study gaze reports"
+  ],
+  "excluded_from_shelf": [
+    "CUDA",
+    "DeepStream",
+    "3D multi-camera research"
+  ]
+}

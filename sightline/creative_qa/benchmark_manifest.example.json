@@ -1,0 +1,11 @@
+{
+  "benchmark_id": "creative-pilot-2026",
+  "benchmark_version": "0.1",
+  "license_spdx": "PROPRIETARY-AUTHORIZED",
+  "campaign_split": "campaign",
+  "speaker_split": "speaker",
+  "sku_split": "sku",
+  "approved_for_training": false,
+  "reviewer_count": 2,
+  "artifacts": []
+}

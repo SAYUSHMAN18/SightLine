@@ -1,6 +1,16 @@
 # SightLine 2.2.1 verification and release decision
 
+See [the latest CPU eye tracking checks](EYE_TRACKING.md) for the development iris model, drift checks, and MobileOne timing. The production hold still applies.
+
+The [CPU evaluation update](CPU_PRODUCT_REVIEW.md) covers the current dashboard, calibration checks, CPU timings and verification. The historical results below describe the earlier build.
+
 **Hold production deployment.** Five of seven requested models ran in the CPU scene workflow. The Intel direction estimator supplies eye vectors. Two requested eye models lack approved weights. All seven research entries require provenance review. The local launcher is for controlled evaluation with consenting adults only.
+
+An optional Electron desktop shell now provides monitor enumeration and a sandboxed click-through overlay for a validated gaze pointer. Its startup and IPC were smoke-tested on one Windows display. The project does not include a signed installer, virtual-camera output, or physical multi-monitor validation.
+
+The live direction workspace derives experimental movement labels and refreshes a local 3 × 3 face/person grid as frames arrive. Local models do not recognize arbitrary objects or actions. A separate explicit opt-in can send one current JPEG still to Sarvam on button click for an overall caption and nine image-region descriptions; no frames are uploaded continuously. The existing text-only event explanation remains a separate action. Both remote features require `SARVAM_API_KEY` and can incur provider charges. Sarvam requests no longer have an artificial 15-second cooldown; the server allows one explanation at a time and rejects concurrent requests with a short retry hint. The full Python suite reports 196 passed and 4 skipped with one Starlette deprecation warning; fake-camera browser E2E covers local grid rendering, image consent, bounded still-image requests, local video, and real-session timeline export. No live Sarvam request was made.
+
+The latest service-hardening pass adds unique JWT IDs and admin-only token revocation backed by a SQLite state file in production. Only a hash of each revoked token ID is stored; revocations persist across restarts, and an unavailable state store makes readiness and authenticated requests fail closed. The development launcher now prints its temporary admin token only after Uvicorn successfully starts, avoiding token disclosure on bind failure. Browser E2E and desktop tests pass. The Docker build pins pip 26.3.1 after identifying installer advisories; an OSV batch review found no known issues across 46 installed/declared Python package versions, though GitHub's independent cross-check was rate-limited for 12 packages. This does not clear the production hold: SSO, multi-host coordination, durable consent/webhook/session state, model approvals and physical-device validation remain open. See the [latest runtime validation](runtime-validation-report.md).
 
 ## Camera test on this PC
 
@@ -29,7 +39,7 @@ The [scikit-image astronaut fixture](https://github.com/scikit-image/scikit-imag
 | Check | Evidence |
 |---|---|
 | Windows, Python 3.12.10 | 144 passed with the external model directory and disposable loopback certificates enabled. One Starlette TestClient deprecation warning |
-| Browser | Chromium fake camera, WebM sampling, stop and track release, direction CSV, scene WebSocket and JSON, calibration controls, simulated pointer fit, timeline, audit, system, logout and 375 pixel width checks passed |
+| Browser | Chromium fake camera, WebM sampling, stop and track release, direction CSV, real-session timeline and export, scene WebSocket and JSON, calibration controls, simulated pointer fit, audit, system, logout and 375 pixel width checks passed. The product Simulator tab is removed; synthetic API paths are test-only. |
 | Model integrity | Ten external files pinned and verified. The offline Windows launcher smoke test ran all five networks with generated input and prepared the Intel bundle in 63.8 seconds including initialization |
 | Transport | Localhost TLS 1.3 with a valid client certificate succeeded. Missing client certificate and TLS 1.2 were rejected. No public ingress was tested |
 | Calibration and batch | Generated ChArUco board views passed the 0.5 pixel gate. In-memory MP4 decoding, notice gate and deletion passed |
@@ -47,7 +57,7 @@ The synthetic harness reported 98.33% head-hit precision, 87.0% recall and 0.363
 | FR-03 through FR-09 | Obtain or train both permitted eye checkpoints, validate their export conventions and review all seven model lineages. Measure angular error and scene-target performance on approved labeled data |
 | FR-10 through FR-17 | Validate calibrated tracking, uncertainty and zone attribution. Complete the NVIDIA pipeline, multi-camera tests and CPU/device parity. Measure cloud and edge p95 latency and run a 24-hour GPU memory soak |
 | FR-18 through FR-21 | Verify raw-frame writes on the target host, deployment TLS and proxy configuration, backup and restoration, retention, durable state and webhook delivery. Build and smoke-test the container |
-| FR-22 and release governance | Keep real sessions adult-only. The operator notice and simulator registry cannot verify parental consent. Complete independent subgroup analysis, access-control and privacy review before field use |
+| FR-22 and release governance | Keep real sessions adult-only. The operator notice cannot verify parental consent; synthetic consent registration is disabled outside explicit automated-test configuration. Complete independent subgroup analysis, access-control and privacy review before field use |
 
 See [deployment guidance](DEPLOYMENT.md) for service restrictions. The [NVIDIA integration notes](../deepstream/pipeline.md) distinguish the build script from the remaining application work.
 

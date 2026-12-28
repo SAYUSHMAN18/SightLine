@@ -1,0 +1,5 @@
+# Independent CPU-first dependency set for the Shelf measurement/analytics core.
+# The DB migration CLI dependency is isolated in requirements-shelf-db.txt.
+pydantic==2.14.4
+license-expression==30.4.4
+boolean.py==5.0

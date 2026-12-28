@@ -8,7 +8,7 @@ import numpy as np
 
 from .weights import verify_weight
 
-SUPPORTED = ("l2cs-net", "capstare")
+SUPPORTED = ("l2cs-net", "capstare", "yakhyo-mobileone-s0")
 
 
 def expectation(logits):
@@ -22,6 +22,10 @@ def expectation(logits):
 def decode(provider, raw):
     if provider == "l2cs-net":
         yaw, pitch = expectation(raw["yaw_logits"]), expectation(raw["pitch_logits"])
+    elif provider == "yakhyo-mobileone-s0":
+        # Upstream projects horizontal displacement as -sin(yaw) * cos(pitch).
+        # SightLine reports positive yaw towards the right of the source image.
+        yaw, pitch = -expectation(raw["yaw"]), expectation(raw["pitch"])
     elif provider == "capstare":
         yaw, pitch = np.degrees(np.asarray(raw["yaw_pitch_rad"]).reshape(2))
     else:
@@ -49,11 +53,17 @@ class ExportedEye:
         self.provider = provider
         core = ov.Core()
         graph = core.read_model(path)
-        self.side = 448 if provider == "l2cs-net" else 224
+        self.side = 224 if provider == "capstare" else 448
         expected = [1, 3, self.side, self.side]
         if len(graph.inputs) != 1 or list(graph.input().shape) != expected:
             raise ValueError(f"Expected one static RGB input of shape {expected}")
-        required = {"yaw_logits", "pitch_logits"} if provider == "l2cs-net" else {"yaw_pitch_rad"}
+        required = (
+            {"yaw_pitch_rad"}
+            if provider == "capstare"
+            else {"yaw", "pitch"}
+            if provider == "yakhyo-mobileone-s0"
+            else {"yaw_logits", "pitch_logits"}
+        )
         if {out.any_name for out in graph.outputs} != required:
             raise ValueError("Unexpected eye model outputs")
         self.model = core.compile_model(graph, "CPU", {"INFERENCE_NUM_THREADS": 3})

@@ -79,6 +79,15 @@
   ],
   "weights": [
     {
+      "name": "mediapipe-iris-landmark",
+      "license": "Apache-2.0",
+      "sha256": "d1744d2a09c25f501d39eba4faff47e53ecca8852c5ce19bce8eeac39357521f",
+      "source": "https://storage.googleapis.com/mediapipe-assets/iris_landmark.tflite",
+      "filename": "iris_landmark.tflite",
+      "audit_required": true,
+      "audit_cleared": false
+    },
+    {
       "name": "rf-detr-coco",
       "license": "Apache-2.0",
       "sha256": "9cbac6b11ce34a03034e4d5a24cfac5f18632fd6761d1311dd640232088d7fee",
@@ -118,6 +127,15 @@
       "sha256": "",
       "audit_required": true,
       "audit_cleared": false
+    },
+    {
+      "name": "yakhyo-mobileone-s0",
+      "license": "UNKNOWN",
+      "sha256": "8b4fdc4e3da44733c9a82e7776b411e4a39f94e8e285aee0fc85a548a55f7d9f",
+      "audit_required": true,
+      "audit_cleared": false,
+      "source": "https://github.com/yakhyo/gaze-estimation/releases/download/weights/mobileone_s0_gaze.onnx",
+      "filename": "yakhyo-mobileone-s0/model.onnx"
     },
     {
       "name": "depth-anything-v2-small",

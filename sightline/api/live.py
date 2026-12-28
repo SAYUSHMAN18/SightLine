@@ -10,8 +10,9 @@ import numpy as np
 from fastapi import WebSocket, WebSocketDisconnect
 
 from ..perception.board import BoardCapture
+from ..perception.activity import ActivityTracker
 from ..perception.scene_session import SceneSession
-from .auth import AuthError
+from .auth import AuthError, AuthUnavailable
 
 log = logging.getLogger(__name__)
 
@@ -51,6 +52,9 @@ def install_live(app, auth, audit, state, detector, enabled):
         try:
             actor = auth.verify(token, "stream:write")["sub"]
             auth.verify(token, "stream:read")
+        except AuthUnavailable:
+            await ws.close(1013)
+            return
         except AuthError:
             await ws.close(4401)
             return
@@ -62,6 +66,7 @@ def install_live(app, auth, audit, state, detector, enabled):
             await ws.accept(subprotocol="sightline.v1" if "sightline.v1" in protocols else None)
             active = False
             seq = 0
+            activity = ActivityTracker()
             try:
                 setup = await asyncio.wait_for(ws.receive_json(), 10)
                 analysis = setup.get("analysis", "direction") if isinstance(setup, dict) else None
@@ -70,7 +75,11 @@ def install_live(app, auth, audit, state, detector, enabled):
                     not isinstance(setup, dict)
                     or not {"source", "adult_notice"}
                     <= set(setup)
-                    <= {"source", "adult_notice", "analysis"}
+                    <= {"source", "adult_notice", "analysis", "eye_detail"}
+                    or ("eye_detail" in setup and (
+                        use_scene or not isinstance(setup["eye_detail"], bool)
+                        or (setup["eye_detail"] and not getattr(detector, "iris_enabled", False))
+                    ))
                     or analysis not in ("direction", "scene", "calibrated")
                     or (use_scene and "scene" not in state)
                     or (analysis == "calibrated" and setup.get("source") != "camera")
@@ -82,6 +91,7 @@ def install_live(app, auth, audit, state, detector, enabled):
                 auth.verify(token, "stream:write")
                 board = BoardCapture() if analysis == "calibrated" else None
                 scene = SceneSession(state["scene"], detector) if analysis == "scene" else None
+                detail = not use_scene and setup.get("eye_detail", getattr(detector, "iris_enabled", False))
                 audit.append(actor, "live.start", setup)
                 active = True
                 state["live_sessions"] += 1
@@ -89,6 +99,7 @@ def install_live(app, auth, audit, state, detector, enabled):
                 await ws.send_json(
                     {
                         "ready": True,
+                        "eye_detail": detail,
                         "mode": analysis if use_scene else detector.mode,
                         "device": "Scene CPU" if use_scene else getattr(detector, "device", None),
                     }
@@ -125,8 +136,13 @@ def install_live(app, auth, audit, state, detector, enabled):
                         result = await asyncio.to_thread(scene.process, frame, seq + 1)
                         faces = result.pop("faces")
                         extra["scene"] = result
+                    elif not detail and getattr(detector, "iris_enabled", False):
+                        faces = await asyncio.to_thread(detector.detect, frame, eye_detail=False)
                     else:
                         faces = await asyncio.to_thread(detector.detect, frame)
+                    activity_labels = (
+                        activity.update(faces, int(time.monotonic() * 1000)) if not use_scene else []
+                    )
                     del frame
                     auth.verify(token, "stream:read")
                     elapsed = round((time.perf_counter() - start) * 1000, 2)
@@ -144,6 +160,7 @@ def install_live(app, auth, audit, state, detector, enabled):
                                 "processing_ms": elapsed,
                                 "frame_size_px": [width, height],
                                 "faces": faces,
+                                "activity": activity_labels,
                                 **extra,
                             }
                         ),
@@ -151,6 +168,8 @@ def install_live(app, auth, audit, state, detector, enabled):
                     )
             except WebSocketDisconnect:
                 pass
+            except AuthUnavailable:
+                await ws.close(1013)
             except AuthError:
                 await ws.close(4401)
             except (ValueError, KeyError):

@@ -1,4 +1,4 @@
-"""Dev server: python -m scripts.serve  -> prints admin JWT; open http://localhost:8000/ (paste token)."""
+"""Dev server: python -m scripts.serve -> prints the admin JWT after startup."""
 
 import os
 import ssl
@@ -7,13 +7,19 @@ from secrets import token_urlsafe
 from typing import Mapping
 
 import uvicorn
+from dotenv import load_dotenv
 
 from sightline.api.auth import issue
 from sightline.api.server import Settings, create_app
 from sightline.perception.openvino_gaze import model_assets_available
 
 
+ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
+
+
 def load_settings(env: Mapping[str, str] | None = None) -> tuple[Settings, str | None]:
+    if env is None:
+        load_dotenv(dotenv_path=ENV_FILE, override=False)
     config = os.environ if env is None else env
     mode = config.get("SIGHTLINE_ENV", "development").strip().lower()
     if mode not in {"development", "production"}:
@@ -58,8 +64,17 @@ def load_settings(env: Mapping[str, str] | None = None) -> tuple[Settings, str |
         jwt_secret=jwt_secret,
         webhook_secret=webhook_secret,
         audit_path=audit_path,
+        auth_state_path=config.get("SIGHTLINE_AUTH_STATE") or None,
+        shelf_account_state_path=config.get("SIGHTLINE_SHELF_ACCOUNTS_STATE") or None,
+        shelf_catalog_state_path=config.get("SIGHTLINE_SHELF_CATALOG_STATE") or None,
+        browser_runtime_manifest_path=config.get(
+            "SIGHTLINE_BROWSER_RUNTIME_MANIFEST"
+        ) or None,
+        shelf_database_url=config.get("SHELF_DATABASE_URL", "").strip() or None,
+        sarvam_api_key=config.get("SARVAM_API_KEY", "").strip() or None,
         environment=mode,
         openvino_model_dir=model_dir,
+        evaluate_iris=mode == "development" and config.get("SIGHTLINE_IRIS", "1") == "1",
         enable_video_batch=config.get("SIGHTLINE_ENABLE_VIDEO_BATCH", "0") == "1",
         scene_eye=config.get("SIGHTLINE_SCENE_EYE", "intel"),
         scene_dir=config.get("SIGHTLINE_SCENE_DIR") or None,
@@ -92,10 +107,19 @@ def tls_options(env):
                 ssl_context_factory=tls_context)
 
 
+class _TokenReportingServer(uvicorn.Server):
+    def __init__(self, config, admin_token):
+        super().__init__(config)
+        self.admin_token = admin_token
+
+    async def startup(self, sockets=None):
+        await super().startup(sockets=sockets)
+        if self.started and self.admin_token:
+            print("ADMIN TOKEN (development only, valid 1h):", self.admin_token, flush=True)
+
+
 if __name__ == "__main__":
     settings, admin_token = load_settings()
-    if admin_token:
-        print("ADMIN TOKEN (development only, valid 1h):", admin_token, flush=True)
     app = create_app(settings)
     host = os.environ.get("HOST", "127.0.0.1")
     if settings.environment == "development" and host not in {"127.0.0.1", "localhost", "::1"}:
@@ -104,7 +128,7 @@ if __name__ == "__main__":
     if (host not in {"127.0.0.1","localhost","::1"} and not tls
             and os.environ.get("SIGHTLINE_BEHIND_TLS_PROXY")!="1"):
         raise RuntimeError("Configure TLS or explicitly declare a private TLS-terminated ingress")
-    uvicorn.run(
+    config = uvicorn.Config(
         app,
         host=host,
         port=int(os.environ.get("PORT", 8000)),
@@ -117,3 +141,4 @@ if __name__ == "__main__":
         limit_concurrency=64,
         **tls,
     )
+    _TokenReportingServer(config, admin_token).run()

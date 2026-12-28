@@ -1,0 +1,39 @@
+name: Creative QA CPU
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  phase-1:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: disposable-creative-owner
+          POSTGRES_DB: creative_ci
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 3s --health-retries 15
+    env:
+      SHELF_DATABASE_URL: postgresql://postgres:disposable-creative-owner@127.0.0.1:5432/creative_ci
+      CREATIVE_TEST_APP_DSN: postgresql://creative_qa_app:disposable-creative-app@127.0.0.1:5432/creative_ci
+      CREATIVE_TEST_WORKER_DSN: postgresql://creative_qa_worker:disposable-creative-worker@127.0.0.1:5432/creative_ci
+      CREATIVE_TEST_CHROMIUM: playwright
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install CPU OCR engine
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr tesseract-ocr-hin
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - uses: actions/setup-node@v4
+        with: {node-version: "24"}
+      - run: python -m pip install -r requirements-creative.txt -r requirements-dev.txt
+      - run: npm install --no-save --package-lock=false playwright@1.62.1
+      - run: npx playwright install --with-deps chromium
+      - name: Apply migrations with separate API and worker roles
+        run: |
+          python -m scripts.migrate_shelf
+          python -c "import os,psycopg; from scripts.migrate_creative import provision_local; db=psycopg.connect(os.environ['SHELF_DATABASE_URL']); provision_local(db,'disposable-creative-app','disposable-creative-worker'); db.commit(); db.close()"
+      - run: python -m pytest tests -k 'creative or shelf_migrations' -q -rs

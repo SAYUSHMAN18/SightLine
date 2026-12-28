@@ -1,7 +1,9 @@
 import json, time
+import hashlib
 from pathlib import Path
 import jsonschema, numpy as np, pytest
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 from sightline import constants as C
 from sightline.api import auth as A
 from sightline.api.server import create_app, Settings
@@ -24,6 +26,14 @@ def test_every_frame_validates_against_schema_v2():
     sc = AttentionScene(blink_every_s=1.0); p = pipe(sc)
     for f in sc.frames():
         jsonschema.validate(p.process(f), SCHEMA)
+
+
+def test_blink_count_increases_once_per_detected_blink():
+    scene = AttentionScene(blink_every_s=1.0, n_targets=1)
+    pipeline = pipe(scene)
+    counts = [pipeline.process(frame)["subjects"][0]["blink_count"] for frame in scene.frames()]
+    assert counts == sorted(counts)
+    assert counts[-1] >= 1
 
 
 def test_synthetic_depth_map_skips_subject_on_camera_plane():
@@ -114,7 +124,7 @@ SECRET = "unit-test-secret-" + "x" * 32
 @pytest.fixture()
 def client(tmp_path):
     posted = []
-    app = create_app(Settings(jwt_secret=SECRET, webhook_secret="w" * 32, audit_path=str(tmp_path / "audit.jsonl"), frame_interval_s=0.001), post_fn=lambda u, b, h: posted.append((u, b, h)) or 200)
+    app = create_app(Settings(jwt_secret=SECRET, webhook_secret="w" * 32, audit_path=str(tmp_path / "audit.jsonl"), frame_interval_s=0.001, enable_synthetic_tools=True), post_fn=lambda u, b, h: posted.append((u, b, h)) or 200)
     with TestClient(app) as c:
         c.posted = posted; c.audit_path = tmp_path / "audit.jsonl"; c.app_ctx = app.state.ctx
         yield c
@@ -177,9 +187,52 @@ def test_capabilities_report_simulator_only_gaze_pipeline(client):
     result = response.json()
     assert result["production_ready"] is False
     assert result["gaze_inference"]["status"] == "unavailable"
-    assert result["stream_pipeline"]["status"] == "synthetic_demo_only"
+    assert result["stream_pipeline"] == {"status": "test_only", "enabled": True}
     assert result["webcam"]["status"] == "face_presence_only"
     assert result["webcam"]["gaze_estimation"] is False
+
+
+def test_synthetic_tools_are_disabled_without_explicit_test_opt_in(tmp_path):
+    app = create_app(
+        Settings(
+            jwt_secret=SECRET,
+            webhook_secret="w" * 32,
+            audit_path=str(tmp_path / "audit.jsonl"),
+        )
+    )
+    with TestClient(app) as c:
+        headers = ADMIN()
+        caps = c.get("/v2/system/capabilities", headers=READER()).json()
+        assert caps["stream_pipeline"] == {"status": "unavailable", "enabled": False}
+        assert c.post("/v2/streams", json={"stream_id": "dev_cam"}, headers=headers).status_code == 404
+        assert c.post(
+            "/v2/batch/jobs",
+            json={"source": "synthetic", "targets": 1},
+            headers=headers,
+        ).status_code == 404
+        assert c.post(
+            "/v2/consent",
+            json={"ref_id": "cns_12345678", "stream_id": "dev_cam"},
+            headers=headers,
+        ).status_code == 404
+        assert c.post(
+            "/v2/calibration",
+            json={**GOOD_CAL, "stream_id": "dev_cam"},
+            headers=headers,
+        ).status_code == 404
+
+
+def test_production_rejects_synthetic_tool_configuration(tmp_path):
+    with pytest.raises(ValueError, match="test-only"):
+        create_app(
+            Settings(
+                jwt_secret=SECRET,
+                webhook_secret="w" * 32,
+                audit_path=str(tmp_path / "audit.jsonl"),
+                environment="production",
+                enable_synthetic_tools=True,
+            )
+        )
 
 
 def test_production_rejects_synthetic_streams_batches_and_fake_calibration(tmp_path):
@@ -211,7 +264,7 @@ def test_production_rejects_synthetic_streams_batches_and_fake_calibration(tmp_p
 
 
 def test_revoked_token_rejected(client):
-    t = tok(["admin"], "evil"); assert client.get("/v2/system/health", headers={"Authorization": "Bearer " + t}).status_code == 200
+    t = A.issue(SECRET, "evil", ["admin"], jti="evil"); assert client.get("/v2/system/health", headers={"Authorization": "Bearer " + t}).status_code == 200
     client.app_ctx["auth"].revoked.add("evil")
     assert client.get("/v2/system/health", headers={"Authorization": "Bearer " + t}).status_code == 401
 
@@ -293,8 +346,70 @@ def test_webcam_pointer_calibration_requires_gaze_model_and_returns_mapping(clie
     )
     assert response.status_code == 200
     assert len(response.json()["coefficients_xy"]) == 2
+
+    five_points = [
+        {"yaw_deg": yaw, "pitch_deg": pitch, "target_x": target_x, "target_y": target_y}
+        for yaw, pitch, target_x, target_y in (
+            (-20.0, -15.0, 0.1, 0.1),
+            (20.0, -15.0, 0.9, 0.1),
+            (0.0, 0.0, 0.5, 0.5),
+            (-20.0, 15.0, 0.1, 0.9),
+            (20.0, 15.0, 0.9, 0.9),
+        )
+    ]
+    linear_response = client.post(
+        "/v2/webcam/calibration",
+        json={"points": five_points, "model_type": "linear"},
+        headers=ADMIN(),
+    )
+    assert linear_response.status_code == 200
+    assert linear_response.json()["model_type"] == "linear"
+    assert len(linear_response.json()["coefficients_xy"][0]) == 3
     actions = [json.loads(line)["action"] for line in client.audit_path.read_text().splitlines()]
-    assert actions == ["webcam.gaze_calibration"]
+    assert actions == ["webcam.gaze_calibration", "webcam.gaze_calibration"]
+
+
+def test_obs_overlay_is_local_scoped_and_streams_only_normalized_pointer(client):
+    webcam = FakeWebcam()
+    webcam.gaze_enabled = True
+    client.app_ctx["state"]["webcam"] = webcam
+    assert client.post("/v2/webcam/obs-overlay").status_code == 401
+    assert client.post(
+        "/v2/webcam/obs-overlay", headers={**ADMIN(), "Host": "attacker.example"}
+    ).status_code == 403
+    response = client.post("/v2/webcam/obs-overlay", headers=ADMIN())
+    assert response.status_code == 200
+    overlay = response.json()
+    assert overlay["expires_in_s"] == 600
+    assert "/overlay?key=" in overlay["url"]
+
+    key = hashlib.sha256(overlay["code"].encode()).hexdigest()
+    room = client.app_ctx["state"]["overlay_rooms"][key]
+    assert overlay["code"] not in client.app_ctx["state"]["overlay_rooms"]
+    assert room["owner"] == "admin1"
+
+    with client.websocket_connect(
+        "/v2/live/obs-overlay/view?key=" + overlay["code"]
+    ) as viewer:
+        assert viewer.receive_json() == {"ready": True}
+        assert viewer.receive_json() == {"type": "hidden"}
+        with client.websocket_connect(
+            "/v2/live/obs-overlay/control",
+            subprotocols=["sightline.v1", "bearer." + tok(["stream:write"], "admin1")],
+        ) as control:
+            control.send_json({"code": overlay["code"]})
+            assert control.receive_json() == {"ready": True}
+            control.send_json({"type": "ping"})
+            control.send_json({"type": "point", "x": 0.25, "y": 0.75})
+            assert viewer.receive_json() == {"type": "point", "x": 0.25, "y": 0.75}
+            control.send_json({"type": "point", "x": 2, "y": 0.5})
+            with pytest.raises(WebSocketDisconnect):
+                control.receive_json()
+        assert viewer.receive_json() == {"type": "hidden"}
+        with pytest.raises(WebSocketDisconnect):
+            viewer.receive_json()
+
+    assert client.get("/overlay").status_code == 200
 
 
 def test_webcam_start_frame_and_stop(client):

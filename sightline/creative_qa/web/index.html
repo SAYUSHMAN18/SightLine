@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Creative QA | SightLine</title><link rel="stylesheet" href="/creative/static/studio.css">
+<script defer src="/creative/static/studio.js"></script></head>
+<body>
+<div class="app-shell">
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-mark">S</span><span>SightLine <b>Creative QA</b></span></div>
+    <nav class="step-nav" aria-label="Review workflow">
+      <a class="step active" href="#workspace-panel"><span>01</span>Workspace</a>
+      <a class="step" href="#reference-section"><span>02</span>References</a>
+      <a class="step" href="#brief-section"><span>03</span>Brief</a>
+      <a class="step" href="#upload-section"><span>04</span>Exports</a>
+      <a class="step" href="#review-section"><span>05</span>Review</a>
+    </nav>
+    <div class="sidebar-foot"><span class="environment-dot"></span><div><b>Local pilot</b><small>CPU-only workspace</small></div></div>
+  </aside>
+  <main class="workspace-main">
+    <header class="topbar">
+      <div><p class="eyebrow">Production review workspace</p><h1>Creative QA</h1></div>
+      <div class="topbar-actions"><span class="status-pill" id="connection-state">Not connected</span></div>
+    </header>
+    <p id="status" class="toast" role="status" aria-live="polite"></p>
+
+    <section class="panel" id="workspace-panel">
+      <div class="panel-heading"><div><p class="eyebrow">Workspace</p><h2>Organization & campaign</h2></div></div>
+      <form id="connect" class="inline-form auth-form">
+        <label>Access token<input id="token" type="password" required autocomplete="off" placeholder="Paste short-lived token"></label>
+        <button class="primary">Connect</button>
+      </form>
+      <div id="workspace" hidden class="workspace-controls">
+        <div class="field-grid">
+          <label>Organization<select id="org"></select></label>
+          <label>Campaign<select id="campaign"></select></label>
+        </div>
+        <div class="create-grid">
+          <form id="new-org" class="compact-form"><h3>Create organization</h3><label>Organization name<input id="org-name" maxlength="120" required></label><label>Workspace slug<input id="slug" required maxlength="63" pattern="[a-z0-9][a-z0-9\-]{1,62}" placeholder="agency-slug"></label><button>Create organization</button></form>
+          <form id="new-campaign" class="compact-form"><h3>Create campaign</h3><label>Campaign name<input id="name" maxlength="120" required></label><button>Create campaign</button></form>
+        </div>
+      </div>
+    </section>
+
+    <section id="reference-section" class="panel" hidden>
+      <div class="panel-heading"><div><p class="eyebrow">Step 02</p><h2>Approved product references</h2></div></div>
+      <p class="section-copy">Upload authorized front-of-pack artwork used by the CPU visual matcher.</p>
+      <div class="two-column">
+        <form id="reference-upload" class="compact-form">
+          <label>Product or SKU name<input id="reference-name" maxlength="120" required placeholder="SKU 42"></label>
+          <label>PNG or JPEG reference<input id="reference-file" type="file" accept="image/png,image/jpeg" required></label>
+          <button class="primary">Upload product reference</button>
+        </form>
+        <div class="reference-list" id="references"></div>
+      </div>
+    </section>
+
+    <section id="brief-section" class="panel" hidden>
+      <div class="panel-heading"><div><p class="eyebrow">Step 03</p><h2>Campaign brief</h2></div><span class="draft-badge">Versioned</span></div>
+      <form id="brief">
+        <div class="brief-grid">
+          <fieldset><legend>Delivery settings</legend><div class="fields">
+            <label>Width, optional<input id="width" type="number" min="16" max="1920"></label>
+            <label>Height, optional<input id="height" type="number" min="16" max="1920"></label>
+            <label>Minimum seconds<input id="min" type="number" min="0" max="90" step=".1" value="1" required></label>
+            <label>Maximum seconds<input id="max" type="number" min=".1" max="90" step=".1" value="90" required></label>
+            <label>Audio track number<input id="audio-track" type="number" min="1" max="8" value="1" required></label>
+            <label class="toggle"><input id="audio" type="checkbox" checked><span><b>Require audio</b><small>Selected track must be present</small></span></label>
+          </div></fieldset>
+          <fieldset><legend>Product identity</legend><div id="product-reference-selection" class="reference-selection"></div></fieldset>
+        </div>
+        <div class="brief-grid">
+          <fieldset><legend>Speech transcription</legend>
+            <label class="toggle"><input id="transcribe" type="checkbox"><span><b>Local CPU transcription</b><small>Uses configured Whisper.cpp runtime</small></span></label>
+            <label>Spoken language<select id="speech-language"><option value="auto">Auto-detect English or Hindi</option><option value="en">English</option><option value="hi">Hindi</option></select></label>
+            <label>Required spoken phrases<textarea id="speech-phrases" rows="3" placeholder="One exact phrase per line"></textarea></label>
+          </fieldset>
+          <fieldset><legend>On-screen text</legend>
+            <label>OCR language<select id="ocr-language"><option value="eng">English</option><option value="hin">Hindi</option><option value="eng+hin">English and Hindi</option></select></label>
+            <label>Required text<textarea id="screen-required" rows="3" placeholder="One exact phrase per line"></textarea></label>
+            <label>Forbidden text<textarea id="screen-forbidden" rows="3" placeholder="One exact phrase per line"></textarea></label>
+          </fieldset>
+        </div>
+        <fieldset><legend>Movement & visibility review cues</legend><div class="fields">
+          <label>Minimum reveal · seconds<input id="reveal-seconds" type="number" min=".5" max="30" step=".1" placeholder="Disabled"></label>
+          <label>Safe edge margin · percent<input id="reframe-margin" type="number" min="0" max="45" step="1" placeholder="Disabled"></label>
+          <label>Maximum caption overlap · seconds<input id="caption-overlap" type="number" min="0" max="30" step=".1" placeholder="Disabled"></label>
+          <label>Caption region start · percent<input id="caption-region-top" type="number" min="0" max="100" step="1" value="65" required></label>
+        </div><p class="help-text">Sparse CPU review cues only. Reviewers must confirm movement and overlap findings.</p></fieldset>
+        <fieldset><legend>Lip-sync cue</legend><label class="toggle"><input id="lip-sync" type="checkbox"><span><b>Experimental lip-sync review cue</b><small>Container timing plus CPU mouth/audio envelope evidence; never an automatic block</small></span></label></fieldset>
+        <div class="form-actions"><button class="primary">Save a new brief version</button></div>
+      </form>
+    </section>
+
+    <section id="upload-section" class="panel" hidden>
+      <div class="panel-heading"><div><p class="eyebrow">Step 04</p><h2>Submit exports</h2></div></div>
+      <form id="upload" class="upload-grid">
+        <label>Brief version<select id="brief-id" required></select></label>
+        <label>Revision of<select id="prior"></select></label>
+        <label class="file-drop">MP4 exports<input id="files" type="file" accept=".mp4,video/mp4" multiple required><span>Choose up to 20 MP4 files</span></label>
+        <button class="primary">Upload and check</button>
+      </form>
+    </section>
+
+    <section id="review-section" class="panel" hidden>
+      <div class="panel-heading"><div><p class="eyebrow">Step 05</p><h2>Review results</h2></div>
+        <div class="report-actions"><button id="download-csv" type="button" class="secondary">Download CSV report</button><button id="print-pdf" type="button" class="secondary">Print to PDF</button></div>
+      </div>
+      <div id="usage" class="usage-grid"></div>
+      <div class="review-toolbar"><label>Analysis job<select id="jobs"></select></label><button id="refresh" class="secondary">Refresh results</button></div>
+      <div class="review-layout">
+        <div class="review-main"><div id="result"></div><div id="evidence" class="evidence-grid"></div></div>
+        <aside class="review-side"><video id="preview" controls preload="metadata" hidden></video>
+          <form id="review" hidden class="decision-form">
+            <h3>Record sign-off</h3><label>Decision<select id="decision"><option value="changes_requested">Request changes</option><option value="approved">Approve this version</option></select></label>
+            <label>Review note<input id="note" maxlength="1000" required placeholder="Add a clear reviewer note"></label><button class="primary">Record decision</button>
+          </form>
+          <div id="decisions" class="decision-history"></div>
+        </aside>
+      </div>
+    </section>
+  </main>
+</div>
+</body></html>

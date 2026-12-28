@@ -1,0 +1,57 @@
+name: Shelf CPU integration
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  fieldwork:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: disposable-ci-owner
+          POSTGRES_DB: shelf_ci
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 3s --health-retries 15
+    env:
+      SHELF_TEST_DSN: postgresql://shelf_app:disposable-ci-app@127.0.0.1:5432/shelf_ci
+      SHELF_BROWSER_TEST: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - uses: actions/setup-node@v4
+        with: {node-version: "24"}
+      - run: python -m pip install -r requirements-dev.txt -r requirements-shelf-db.txt
+      - run: npm install --no-save --package-lock=false playwright@1.62.1
+      - run: npx playwright install --with-deps chromium
+      - name: Migrate disposable database
+        env:
+          SHELF_DATABASE_URL: postgresql://postgres:disposable-ci-owner@127.0.0.1:5432/shelf_ci
+        run: |
+          python -m scripts.migrate_shelf
+          python -m scripts.migrate_shelf
+          psql "$SHELF_DATABASE_URL" --set ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE shelf_app LOGIN PASSWORD 'disposable-ci-app';
+          CREATE ROLE shelf_retention LOGIN PASSWORD 'disposable-ci-retention';
+          GRANT USAGE ON SCHEMA shelf TO shelf_app;
+          GRANT USAGE ON SCHEMA shelf TO shelf_retention;
+          GRANT SELECT ON shelf.schema_migrations TO shelf_app;
+          GRANT SELECT, INSERT, UPDATE ON shelf.organizations, shelf.customer_accounts, shelf.studies, shelf.products, shelf.pack_assets, shelf.product_aois, shelf.participants, shelf.participant_invitations, shelf.consent_records, shelf.participant_sessions TO shelf_app;
+          GRANT SELECT, INSERT, UPDATE, DELETE ON shelf.organization_members, shelf.study_products TO shelf_app;
+          GRANT SELECT (session_id, idempotency_key), INSERT ON shelf.shopping_clicks TO shelf_app;
+          GRANT SELECT, DELETE ON shelf.participants, shelf.participant_invitations, shelf.consent_records, shelf.participant_sessions, shelf.gaze_events, shelf.shopping_clicks TO shelf_retention;
+          SQL
+      - run: node tests/shelf_model.cjs
+      - name: Verify Shelf integration with role and RLS drift checks
+        env:
+          SHELF_RECOVERY_TEST: "1"
+          SHELF_TEST_PG_CONTAINER: ${{ job.services.postgres.id }}
+          SHELF_DATABASE_ADMIN_DSN: postgresql://postgres:disposable-ci-owner@127.0.0.1:5432/shelf_ci
+        run: python -m pytest tests -k shelf -q -rs
+      - name: Verify audited retention purge on disposable PostgreSQL
+        env:
+          SHELF_RETENTION_TEST_ADMIN_DSN: postgresql://postgres:disposable-ci-owner@127.0.0.1:5432/shelf_ci
+          SHELF_RETENTION_TEST_DSN: postgresql://shelf_retention:disposable-ci-retention@127.0.0.1:5432/shelf_ci
+        run: python -m pytest tests/test_shelf_retention.py -q

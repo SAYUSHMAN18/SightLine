@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 
 from .weights import WeightsRejected, verify_weight
+from .iris import FILE as IRIS_FILE, IrisEstimator
 
 MODEL_SPECS = {
     "face": ("face-detection-retail-0004", "data", "detection_out"),
@@ -56,6 +57,26 @@ def gaze_angles_deg(vector: np.ndarray) -> tuple[float, float]:
     return yaw, pitch
 
 
+def face_quality(face_bgr: np.ndarray) -> str | None:
+    """Conservative camera setup hints, independent of detector confidence.
+
+    Normalize the crop before measuring detail. Use the brighter part of the
+    eye band for exposure so that dark hair/background have less influence.
+    These are provisional thresholds, not probabilities of gaze accuracy.
+    """
+    if min(face_bgr.shape[:2]) < 72:
+        return "face_too_small"
+    patch = cv2.resize(face_bgr, (96, 96), interpolation=cv2.INTER_AREA)
+    band = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)[18:58, 15:-15]
+    if np.count_nonzero(band >= 48) < band.size * 0.05:
+        return "low_light"
+    if np.count_nonzero(band >= 250) > band.size * 0.65:
+        return "overexposed"
+    if cv2.Laplacian(band, cv2.CV_32F).var() < 16.0:
+        return "low_detail"
+    return None
+
+
 class OpenVINOGazeEstimator:
     """One-face local gaze pipeline; loaded once and kept warm for the camera session."""
 
@@ -64,9 +85,12 @@ class OpenVINOGazeEstimator:
     gaze_estimation = "openvino_adas_experimental"
     model_name = "Intel Open Model Zoo gaze-estimation-adas-0002"
 
-    def __init__(self, model_dir: str | Path | None = None, device: str | None = None) -> None:
+    def __init__(self, model_dir: str | Path | None = None, device: str | None = None,
+                 *, evaluate_iris: bool = False) -> None:
         self.model_dir = Path(model_dir or default_model_dir()).expanduser().resolve()
-        self.requested_device = device or os.environ.get("SIGHTLINE_OPENVINO_DEVICE")
+        self.iris_enabled = evaluate_iris and (self.model_dir / IRIS_FILE).is_file()
+        self.iris = None
+        self.requested_device = device or os.environ.get("SIGHTLINE_OPENVINO_DEVICE") or "CPU"
         self._lock = threading.RLock()
         self.device: str | None = None
         self.device_fallback_reason: str | None = None
@@ -96,16 +120,19 @@ class OpenVINOGazeEstimator:
                         model_dir / f"{model_name}.{extension}",
                     )
             selected = self.requested_device
-            if selected is None:
+            auto = selected.upper() == "AUTO"
+            if auto:
                 selected = "GPU" if "GPU" in core.available_devices else "CPU"
             try:
                 compiled = self._compile(core, selected)
             except RuntimeError as exc:
-                if self.requested_device is not None or selected != "GPU":
+                if not auto or selected != "GPU":
                     raise
                 self.device_fallback_reason = f"GPU initialization failed; using CPU: {exc}"
                 selected = "CPU"
                 compiled = self._compile(core, selected)
+            if self.iris_enabled:
+                self.iris = IrisEstimator(core, self.model_dir / IRIS_FILE)
             self.device = selected
             self._compiled = compiled
         except (ImportError, WeightsRejected, OpenVINOGazeError):
@@ -118,7 +145,11 @@ class OpenVINOGazeEstimator:
     ) -> dict[str, tuple[Any, Any, dict[str, Any], dict[str, Any]]]:
         cache_dir = Path(os.getenv("SIGHTLINE_MODEL_CACHE", self.model_dir / ".cache")) / device.lower()
         cache_dir.mkdir(parents=True, exist_ok=True)
-        core.set_property(device, {"CACHE_DIR": str(cache_dir), "PERFORMANCE_HINT": "LATENCY"})
+        config = {"CACHE_DIR": str(cache_dir), "PERFORMANCE_HINT": "LATENCY"}
+        if device.upper() == "CPU":
+            # Leave room for video capture and the browser on a laptop.
+            config["INFERENCE_NUM_THREADS"] = min(4, os.cpu_count() or 1)
+        core.set_property(device, config)
         compiled: dict[str, tuple[Any, Any, dict[str, Any], dict[str, Any]]] = {}
         for key, (model_name, _, _) in MODEL_SPECS.items():
             path = self.model_dir / model_name / "FP16" / f"{model_name}.xml"
@@ -135,7 +166,7 @@ class OpenVINOGazeEstimator:
 
     @staticmethod
     def _image_tensor(image: np.ndarray, size: tuple[int, int]) -> np.ndarray:
-        resized = cv2.resize(image, size, interpolation=cv2.INTER_CUBIC)
+        resized = image if image.shape[1::-1] == size else cv2.resize(image, size, interpolation=cv2.INTER_CUBIC)
         return np.ascontiguousarray(resized.transpose(2, 0, 1)[None], dtype=np.float32)
 
     @staticmethod
@@ -183,12 +214,12 @@ class OpenVINOGazeEstimator:
         crop = cv2.warpAffine(crop, matrix, (60, 60), borderMode=cv2.BORDER_REPLICATE)
         return crop, [x0, y0, eye_size, eye_size]
 
-    def detect(self, frame_bgr: np.ndarray) -> list[dict]:
+    def detect(self, frame_bgr: np.ndarray, *, eye_detail: bool = True) -> list[dict]:
         # InferRequest buffers belong to this instance. Serialize the whole prediction.
         with self._lock:
-            return self._detect(frame_bgr)
+            return self._detect(frame_bgr, eye_detail=eye_detail)
 
-    def _detect(self, frame_bgr: np.ndarray) -> list[dict]:
+    def _detect(self, frame_bgr: np.ndarray, *, eye_detail: bool = True) -> list[dict]:
         if frame_bgr.ndim != 3 or frame_bgr.shape[2] != 3:
             raise ValueError("webcam frame must be a three-channel BGR image")
         self.prepare()
@@ -197,8 +228,8 @@ class OpenVINOGazeEstimator:
         detection = self._infer("face", {"data": self._image_tensor(frame_bgr, (300, 300))})[
             "detection_out"
         ].reshape(-1, 7)
-        rows = [row for row in detection if np.isfinite(row).all() and row[0] >= 0 and row[2] >= 0.5]
-        if not rows:
+        rows = detection[np.isfinite(detection).all(axis=1) & (detection[:, 0] >= 0) & (detection[:, 2] >= 0.5)]
+        if not len(rows):
             return []
         boxes = [(row, self._face_box(row, width, height)) for row in rows]
         valid = [(row, box) for row, box in boxes if box is not None]
@@ -212,6 +243,22 @@ class OpenVINOGazeEstimator:
         face_crop = frame_bgr[y : y + box_height, x : x + box_width]
         if face_crop.size == 0:
             return []
+
+        result = {
+            "box_px": box,
+            "center_normalized": [
+                round((x + box_width / 2) / width, 4),
+                round((y + box_height / 2) / height, 4),
+            ],
+            "detection_confidence": round(float(row[2]), 4),
+            "gaze_status": face_quality(face_crop),
+            "head_pose_deg": None,
+            "gaze_vector_model_xyz": None,
+            "gaze_angles_deg": None,
+            "eye_boxes_px": [],
+        }
+        if result["gaze_status"]:
+            return [result]
 
         face_tensor = self._image_tensor(face_crop, (60, 60))
         landmarks = self._infer("landmarks", {"data": face_tensor})["align_fc3"].reshape(35, 2)
@@ -232,24 +279,24 @@ class OpenVINOGazeEstimator:
             return [{"box_px": box, "gaze_status": "invalid_model_output"}]
         left = self._eye_crop(frame_bgr, landmarks[0], landmarks[1], float(pose[2]))
         right = self._eye_crop(frame_bgr, landmarks[2], landmarks[3], float(pose[2]))
-        result = {
-            "box_px": box,
-            "center_normalized": [
-                round((x + box_width / 2) / width, 4),
-                round((y + box_height / 2) / height, 4),
-            ],
-            "detection_confidence": round(float(row[2]), 4),
-            "gaze_status": "eyes_out_of_frame",
-            "head_pose_deg": [round(float(value), 2) for value in pose],
-            "gaze_vector_model_xyz": None,
-            "gaze_angles_deg": None,
-            "eye_boxes_px": [],
-        }
+        result["head_pose_deg"] = [round(float(value), 2) for value in pose]
         if left is None or right is None:
+            result["gaze_status"] = "eyes_out_of_frame"
             return [result]
 
         left_crop, left_box = left
         right_crop, right_box = right
+        result["eye_boxes_px"] = [left_box, right_box]
+        if eye_detail and self.iris is not None:
+            eyes = self.iris.predict(frame_bgr, landmarks)
+            result["eyes"] = eyes
+            if eyes is None:
+                result["gaze_status"] = "eyes_uncertain"
+                return [result]
+            openings = [eye["openness"] for eye in eyes]
+            if min(openings) < .15:
+                result["gaze_status"] = "eyes_closed" if max(openings) < .15 else "eyes_uncertain"
+                return [result]
         gaze_output = self._infer(
             "gaze",
             {
@@ -275,6 +322,5 @@ class OpenVINOGazeEstimator:
             gaze_status="estimated",
             gaze_vector_model_xyz=[round(float(value), 5) for value in gaze],
             gaze_angles_deg=[round(value, 2) for value in angles],
-            eye_boxes_px=[left_box, right_box],
         )
         return [result]

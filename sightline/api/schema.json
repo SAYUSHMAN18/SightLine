@@ -43,6 +43,7 @@
         "eye_state": {"enum": ["fixation", "smooth_pursuit", "saccade", "blink", "occluded_abstain", "out_of_frame"]},
         "dwell_ms": {"type": "integer", "minimum": 0},
         "ear_score": {"type": "number", "minimum": 0},
+        "blink_count": {"type": "integer", "minimum": 0},
         "hit": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/hit"}]}
       }
     },

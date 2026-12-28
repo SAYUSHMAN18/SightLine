@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
+import tempfile
 from pathlib import Path
 from urllib.request import urlopen
 
@@ -77,9 +78,31 @@ def _download(model_name: str, extension: str, model_dir: Path) -> Path:
     return target
 
 
+def fetch_iris(model_dir: Path) -> Path:
+    """Optional development asset. Never replace a mismatched local model."""
+    from sightline.perception.iris import FILE, MODEL
+    from sightline.perception.weights import verify_weight
+
+    model_dir.mkdir(parents=True, exist_ok=True)
+    path = model_dir / FILE
+    if path.exists():
+        return verify_weight(MODEL, path, require_cleared=False)
+    with tempfile.TemporaryDirectory(dir=model_dir) as scratch:
+        partial = Path(scratch) / FILE
+        with urlopen("https://storage.googleapis.com/mediapipe-assets/iris_landmark.tflite", timeout=60) as response:
+            data = response.read(2640569)
+        if len(data) != 2640568:
+            raise RuntimeError("Unexpected iris model size")
+        partial.write_bytes(data)
+        verify_weight(MODEL, partial, require_cleared=False)
+        os.link(partial, path)
+    return path
+
+
 def main() -> None:
     project_root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--with-iris", action="store_true", help="Also install the development iris model")
     parser.add_argument(
         "--model-dir",
         type=Path,
@@ -91,6 +114,8 @@ def main() -> None:
         for extension in ("xml", "bin"):
             target = _download(model_name, extension, args.model_dir)
             print(f"Verified {target}")
+    if args.with_iris:
+        print(f"Verified {fetch_iris(args.model_dir)}")
 
 
 if __name__ == "__main__":

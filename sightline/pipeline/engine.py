@@ -149,6 +149,7 @@ class SightLinePipeline:
                 "eye_state": out.state.value,
                 "dwell_ms": int(round(out.dwell_ms)),
                 "ear_score": round(s.ear, 3),
+                "blink_count": fsm.blink_count,
                 "hit": None if (out.suppress_ray or out.state == GazeState.BLINK and hit_json is None) else hit_json,
             })
         self.last_stats = {"bodies_parsed": bodies_parsed, "tier": tier}

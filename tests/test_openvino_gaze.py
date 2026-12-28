@@ -4,6 +4,7 @@ import pytest
 from sightline.perception.openvino_gaze import (
     OpenVINOGazeEstimator,
     OpenVINOGazeError,
+    face_quality,
     gaze_angles_deg,
     model_assets_available,
 )
@@ -46,3 +47,34 @@ def test_partial_model_bundle_is_rejected(tmp_path):
     (partial / "face-detection-retail-0004.xml").touch()
     with pytest.raises(OpenVINOGazeError, match="Incomplete gaze model bundle"):
         model_assets_available(tmp_path)
+
+
+def test_default_cpu_and_explicit_device(monkeypatch):
+    monkeypatch.delenv("SIGHTLINE_OPENVINO_DEVICE", raising=False)
+    assert OpenVINOGazeEstimator().requested_device == "CPU"
+    assert OpenVINOGazeEstimator(device="AUTO").requested_device == "AUTO"
+
+
+@pytest.mark.parametrize("size,value,reason", [
+    (56, 125, "face_too_small"),
+    (128, 34, "low_light"),
+    (128, 254, "overexposed"),
+    (128, 120, "low_detail"),
+])
+def test_unusable_frames_skip_angle_models(monkeypatch, size, value, reason):
+    model = OpenVINOGazeEstimator()
+    monkeypatch.setattr(model, "prepare", lambda: None)
+
+    def fake_infer(name, inputs):
+        assert name == "face"
+        return {"detection_out": np.array([[0, 1, .999, .05, .05, .95, .95]])}
+
+    monkeypatch.setattr(model, "_infer", fake_infer)
+    face, = model.detect(np.full((size, size, 3), value, np.uint8))
+    assert face["gaze_status"] == reason
+    assert face["gaze_angles_deg"] is None and face["gaze_vector_model_xyz"] is None
+
+
+def test_textured_input_passes_setup_checks():
+    frame = np.random.default_rng(0).integers(30, 180, (120, 120, 3), dtype=np.uint8)
+    assert face_quality(frame) is None

@@ -19,10 +19,14 @@ from sightline.perception.weights import MANIFEST, WeightsRejected
 
 ROOT = Path(__file__).parents[1]
 SECRET = "test-key" * 6
-AUTH = {"Authorization": "Bearer " + issue(SECRET, "operator", ["admin"])}
+AUTH = {
+    "Authorization": "Bearer "
+    + issue(SECRET, "operator", ["admin"], ttl_s=10 * 365 * 24 * 60 * 60)
+}
 
 
 def config(tmp_path, **extra):
+    extra.setdefault("enable_synthetic_tools", extra.get("environment", "development") != "production")
     return Settings(
         jwt_secret=SECRET, webhook_secret="z" * 48, audit_path=str(tmp_path / "log.jsonl"), **extra
     )
@@ -173,15 +177,22 @@ def test_opt_in_mp4_endpoint_and_purge(tmp_path, monkeypatch):
 def test_eye_export_numerics_and_license_gate(tmp_path):
     from sightline.perception.eye_exports import ExportedEye, decode
 
+    settings = config(tmp_path, scene_dir="models/scene", scene_eye="yakhyo-mobileone-s0")
+    assert settings.scene_eye == "yakhyo-mobileone-s0"
     logits = np.full(90, -100.0)
     logits[45] = 100
     result = decode("l2cs-net", {"yaw_logits": logits, "pitch_logits": logits})
     assert np.allclose(result["gaze_vector_model_xyz"], [0, 0, -1])
+    result = decode("yakhyo-mobileone-s0", {"yaw": logits, "pitch": logits})
+    assert np.allclose(result["gaze_vector_model_xyz"], [0, 0, -1])
+    assert result["eye_model"] == "yakhyo-mobileone-s0"
+    with pytest.raises(ValueError, match="90 finite angle logits"):
+        decode("yakhyo-mobileone-s0", {"yaw": logits[:-1], "pitch": logits})
     result = decode("capstare", {"yaw_pitch_rad": np.array([np.pi / 4, 0])})
     assert np.allclose(result["gaze_vector_model_xyz"], [2**-0.5, 0, -(2**-0.5)])
     with pytest.raises(ValueError):
         decode("capstare", {"yaw_pitch_rad": [np.nan, 1.0]})
-    for provider in ("capstare", "l2cs-net"):
+    for provider in ("capstare", "l2cs-net", "yakhyo-mobileone-s0"):
         with pytest.raises(WeightsRejected):
             ExportedEye(tmp_path, provider)
 
